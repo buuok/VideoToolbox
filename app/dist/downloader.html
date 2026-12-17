@@ -1,0 +1,1143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob: local-media:; media-src 'self' local-media: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none';">
+  <title>视频工具箱</title>
+  <link rel="icon" type="image/svg+xml" href="./app-icon.svg">
+  <link rel="stylesheet" href="./downloader.css">
+</head>
+<body class="mode-simple">
+  <!-- 统一矢量 SVG 图标集（1.8px 现代线性风格 + 三站官方风格彩色品牌标） -->
+  <svg class="vkd-svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <linearGradient id="ig-brand-grad" x1="2" y1="22" x2="22" y2="2" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#FEDA75"/>
+        <stop offset="28%" stop-color="#FA7E1E"/>
+        <stop offset="58%" stop-color="#D62976"/>
+        <stop offset="85%" stop-color="#962FBF"/>
+        <stop offset="100%" stop-color="#4F5BD5"/>
+      </linearGradient>
+    </defs>
+    <symbol id="ic-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+    </symbol>
+    <symbol id="ic-compress" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="m14 10 7-7"/><path d="m3 21 7-7"/>
+    </symbol>
+    <symbol id="ic-wrench" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+    </symbol>
+    <symbol id="ic-user-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>
+    </symbol>
+    <symbol id="ic-sparkles" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/>
+    </symbol>
+    <symbol id="ic-zap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+    </symbol>
+    <symbol id="ic-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+    </symbol>
+    <symbol id="ic-clipboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+    </symbol>
+    <symbol id="ic-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="11" cy="11" r="7.5"/><path d="m21 21-4.35-4.35"/>
+    </symbol>
+    <symbol id="ic-video" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="4" width="20" height="16" rx="3"/><polygon points="10 8.5 16 12 10 15.5 10 8.5" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="ic-music" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
+    </symbol>
+    <symbol id="ic-subtitles" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M7 15h4"/><path d="M15 15h2"/><path d="M7 11h2"/><path d="M13 11h4"/>
+    </symbol>
+    <symbol id="ic-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+    </symbol>
+    <symbol id="ic-inbox" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>
+    </symbol>
+    <symbol id="ic-check-circle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
+    </symbol>
+    <symbol id="ic-rss" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.5" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="ic-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+    </symbol>
+    <symbol id="ic-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+    </symbol>
+    <symbol id="ic-film" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="3" width="20" height="18" rx="2.5"/><path d="M7 3v18"/><path d="M17 3v18"/><path d="M2 12h20"/><path d="M2 7.5h5"/><path d="M2 16.5h5"/><path d="M17 7.5h5"/><path d="M17 16.5h5"/>
+    </symbol>
+    <symbol id="ic-shield-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>
+    </symbol>
+    <symbol id="ic-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>
+    </symbol>
+    <symbol id="ic-target" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="ic-scissors" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/>
+    </symbol>
+    <symbol id="ic-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+    </symbol>
+    <symbol id="ic-repeat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+    </symbol>
+    <symbol id="ic-activity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+    </symbol>
+    <symbol id="ic-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+    </symbol>
+    <symbol id="ic-key" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>
+    </symbol>
+    <symbol id="ic-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
+    </symbol>
+    <symbol id="ic-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>
+    </symbol>
+    <symbol id="ic-monitor" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+    </symbol>
+    <!-- 三大平台官方风格彩色品牌标 -->
+    <symbol id="ic-brand-youtube" viewBox="0 0 24 24">
+      <rect x="1.5" y="4.5" width="21" height="15" rx="4.2" fill="#FF0033"/>
+      <polygon points="10,8.8 16.2,12 10,15.2" fill="#FFFFFF"/>
+    </symbol>
+    <symbol id="ic-brand-facebook" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10.2" fill="#1877F2"/>
+      <path d="M15.4 15.2l.45-2.9h-2.8v-1.88c0-.8.39-1.57 1.65-1.57H16V6.38s-1.16-.2-2.27-.2c-2.31 0-3.83 1.4-3.83 3.94V12.3H7.3v2.9h2.6v7a10.4 10.4 0 0 0 3.15 0v-7h2.35z" fill="#FFFFFF"/>
+    </symbol>
+    <symbol id="ic-brand-instagram" viewBox="0 0 24 24">
+      <rect x="2" y="2" width="20" height="20" rx="5.5" fill="url(#ig-brand-grad)"/>
+      <rect x="6.2" y="6.2" width="11.6" height="11.6" rx="3.4" fill="none" stroke="#FFFFFF" stroke-width="1.9"/>
+      <circle cx="12" cy="12" r="2.8" fill="none" stroke="#FFFFFF" stroke-width="1.9"/>
+      <circle cx="15.8" cy="8.2" r="1.05" fill="#FFFFFF"/>
+    </symbol>
+  </svg>
+
+  <div class="vkd-app">
+    <!-- 顶部栏 -->
+    <header class="vkd-header">
+      <div class="vkd-brand">
+        <div class="vkd-logo" aria-hidden="true">
+          <svg viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="hdr-vt-bg" x1="48" y1="36" x2="464" y2="476" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#2563EB"/>
+                <stop offset="48%" stop-color="#4F7CFF"/>
+                <stop offset="100%" stop-color="#7C3AED"/>
+              </linearGradient>
+              <linearGradient id="hdr-vt-dl" x1="296" y1="282" x2="432" y2="430" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#38BDF8"/>
+                <stop offset="100%" stop-color="#0284C7"/>
+              </linearGradient>
+            </defs>
+            <rect x="16" y="16" width="480" height="480" rx="118" fill="url(#hdr-vt-bg)" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="10"/>
+            <rect x="86" y="96" width="292" height="252" rx="54" fill="#0F172A" fill-opacity="0.18" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="6"/>
+            <path d="M188 158 C188 141 206 131 221 139 L323 198 C338 207 338 228 323 237 L221 296 C206 304 188 294 188 277 Z" fill="#FFFFFF"/>
+            <circle cx="368" cy="360" r="102" fill="#2A266A" fill-opacity="0.78"/>
+            <circle cx="368" cy="360" r="88" fill="url(#hdr-vt-dl)" stroke="#FFFFFF" stroke-opacity="0.58" stroke-width="6"/>
+            <path d="M368 308 V378 M332 347 L368 383 L404 347" fill="none" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M328 408 H408" fill="none" stroke="#FFFFFF" stroke-width="19" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div>
+          <div class="vkd-brand-name">视频工具箱</div>
+          <div class="vkd-brand-sub">高速视频下载 · 智能压缩</div>
+        </div>
+      </div>
+
+      <!-- 顶部一体化主切换 -->
+      <nav class="vkd-main-nav" aria-label="主功能切换">
+        <button class="vkd-nav-btn active" id="nav-download" data-panel="download"><svg class="vkd-ic"><use href="#ic-download"/></svg><span>视频下载</span></button>
+        <button class="vkd-nav-btn" id="nav-compress" data-panel="compress">
+          <svg class="vkd-ic"><use href="#ic-compress"/></svg><span>智能压缩</span> <span id="cmp-nav-badge" class="vkd-badge" style="display:none;">0</span>
+        </button>
+        <button class="vkd-nav-btn" id="nav-tools" data-panel="tools" data-pro-only="1"><svg class="vkd-ic"><use href="#ic-wrench"/></svg><span>实用工具</span></button>
+      </nav>
+
+      <div class="vkd-header-status">
+        <div id="dl-live-speed-pill" class="vkd-pill vkd-pill-speed" style="display:none;">
+          <span class="vkd-dot pulse"></span>
+          <span id="dl-live-speed-text">0 MB/s</span>
+        </div>
+
+        <button id="dl-proxy-pill" class="vkd-pill vkd-pill-btn" title="点击打开网络与代理设置">
+          <span id="dl-proxy-dot" class="vkd-dot"></span>
+          <span id="dl-proxy-pill-text">检测代理中…</span>
+        </button>
+
+        <button id="dl-cookie-pill" class="vkd-pill vkd-pill-btn" title="管理 YouTube / Facebook / Instagram 登录账号">
+          <svg class="vkd-ic vkd-ic-sm vkd-ic-amber"><use href="#ic-user-shield"/></svg>
+          <span id="dl-cookie-pill-text">账号：公开模式</span>
+        </button>
+
+        <button id="dl-ui-mode-toggle" class="vkd-pill vkd-pill-btn vkd-mode-toggle" title="点击在「简洁模式（适合新手）」与「专业模式（全部高阶功能）」之间一键切换">
+          <svg class="vkd-ic vkd-ic-sm"><use href="#ic-sparkles"/></svg><span>简洁模式</span>
+        </button>
+
+        <button id="dl-open-settings" class="vkd-btn vkd-btn-ghost" title="网络代理、账号登录、命名规则与下载引擎设置">
+          <svg class="vkd-ic"><use href="#ic-settings"/></svg><span>设置</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 主内容区：视频下载面板 -->
+    <main id="panel-download" class="vkd-main">
+      <!-- 首次启动海外网络温和提示条（直连不通 YouTube 时自动显示，可关闭） -->
+      <div id="dl-net-hint-banner" class="vkd-net-banner" style="display:none;">
+        <span id="dl-net-hint-text" class="vkd-net-banner-text">🌐 检测到当前直连无法访问 YouTube，下载海外视频请先开启您的 VPN / 代理</span>
+        <div class="vkd-clip-actions">
+          <button id="dl-net-hint-refresh" class="vkd-btn vkd-btn-secondary vkd-btn-xs">🔄 重新检测</button>
+          <button id="dl-net-hint-settings" class="vkd-btn vkd-btn-secondary vkd-btn-xs">⚙ 代理设置</button>
+          <button id="dl-net-hint-close" class="vkd-icon-btn" style="width:24px;height:24px;" title="关闭提示">✕</button>
+        </div>
+      </div>
+      <!-- 剪贴板捕获浮条（仅开启监听且检测到视频链接时出现） -->
+      <div id="dl-clip-banner" class="vkd-clip-banner" style="display:none;">
+        <span class="vkd-clip-text" id="dl-clip-url"></span>
+        <div class="vkd-clip-actions">
+          <button id="dl-clip-analyze" class="vkd-btn vkd-btn-secondary vkd-btn-xs">🔍 解析</button>
+          <button id="dl-clip-instant" class="vkd-btn vkd-btn-primary vkd-btn-xs">⚡ 极速下载</button>
+          <button id="dl-clip-dismiss" class="vkd-icon-btn" style="width:24px;height:24px;" title="忽略">✕</button>
+        </div>
+      </div>
+
+      <!-- 顶部链接输入与快捷预设区 -->
+      <section class="vkd-hero">
+        <div class="vkd-input-card">
+          <div class="vkd-input-row">
+            <textarea id="dl-url-input" class="vkd-url-input" rows="1" spellcheck="false"
+              placeholder="粘贴 YouTube / Shorts / 播放列表 / Facebook / Instagram / TikTok 链接（支持多行批量粘贴，按 Enter 直接解析）"></textarea>
+            <div class="vkd-input-actions">
+              <button id="dl-btn-paste" class="vkd-btn vkd-btn-secondary" title="从剪贴板一键粘贴并解析"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-clipboard"/></svg><span>粘贴</span></button>
+              <button id="dl-btn-analyze" class="vkd-btn vkd-btn-secondary" title="先解析封面、标题、时长与画质"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-search"/></svg><span>解析</span></button>
+              <button id="dl-btn-instant" class="vkd-btn vkd-btn-primary" title="跳过预览，直接加入队列并开始高速下载"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-zap"/></svg><span>极速下载</span></button>
+            </div>
+          </div>
+
+          <!-- 预设参数栏 -->
+          <div class="vkd-preset-bar">
+            <div class="vkd-segment" role="group" aria-label="下载类型">
+              <button type="button" class="vkd-seg-btn active" data-mode="video"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-video"/></svg><span>视频</span></button>
+              <button type="button" class="vkd-seg-btn" data-mode="audio"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-music"/></svg><span>仅音频</span></button>
+              <button type="button" class="vkd-seg-btn" data-mode="subtitle"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-subtitles"/></svg><span>仅字幕</span></button>
+            </div>
+
+            <div class="vkd-control-group" id="dl-video-controls">
+              <label class="vkd-inline-label">
+                <span>画质</span>
+                <select id="dl-quality" class="vkd-select">
+                  <option value="best">最佳画质</option>
+                  <option value="2160p">4K (2160p)</option>
+                  <option value="1440p">2K (1440p)</option>
+                  <option value="1080p" selected>1080p 高清</option>
+                  <option value="720p">720p 标清</option>
+                  <option value="480p">480p 流畅</option>
+                </select>
+              </label>
+
+              <label class="vkd-inline-label">
+                <span>格式</span>
+                <select id="dl-format" class="vkd-select">
+                  <option value="mp4" selected>MP4（最兼容）</option>
+                  <option value="mkv">MKV</option>
+                  <option value="webm">WEBM</option>
+                </select>
+              </label>
+
+              <label class="vkd-check-label" data-pro-only="1" title="同时下载 SRT 字幕（含自动生成字幕）">
+                <input type="checkbox" id="dl-subtitles">
+                <span>字幕</span>
+              </label>
+              <select id="dl-sub-lang" class="vkd-select vkd-select-sm" data-pro-only="1" style="display:none;">
+                <option value="zh-Hans,en">中英双语</option>
+                <option value="zh-Hans">简体中文</option>
+                <option value="en">英文 (en)</option>
+                <option value="zh-Hant">繁体中文</option>
+                <option value="pt">葡萄牙语</option>
+                <option value="es">西班牙语</option>
+                <option value="ja">日文</option>
+                <option value="ko">韩文</option>
+                <option value="all">全部语言</option>
+              </select>
+              <label class="vkd-check-label" id="dl-embed-subs-label" data-pro-only="1" style="display:none;" title="将字幕直接内封为 MP4/MKV 软字幕轨（不重压画质，播放器可随时开关）">
+                <input type="checkbox" id="dl-embed-subs">
+                <span>内封软字幕</span>
+              </label>
+            </div>
+
+            <div class="vkd-control-group" id="dl-audio-controls" style="display:none;">
+              <label class="vkd-inline-label">
+                <span>音频格式</span>
+                <select id="dl-audio-format" class="vkd-select">
+                  <option value="mp3" selected>MP3</option>
+                  <option value="m4a">M4A（原音轨）</option>
+                  <option value="wav">WAV（无损）</option>
+                </select>
+              </label>
+              <label class="vkd-inline-label">
+                <span>音质</span>
+                <select id="dl-audio-bitrate" class="vkd-select">
+                  <option value="320K" selected>320K 高品质</option>
+                  <option value="192K">192K 标准</option>
+                  <option value="128K">128K 省空间</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="vkd-control-group" id="dl-sub-only-controls" style="display:none;">
+              <label class="vkd-inline-label">
+                <span>字幕语言</span>
+                <select id="dl-sub-only-lang" class="vkd-select">
+                  <option value="zh-Hans,en" selected>中英双语</option>
+                  <option value="zh-Hans">简体中文</option>
+                  <option value="en">英文 (en)</option>
+                  <option value="zh-Hant">繁体中文</option>
+                  <option value="pt">葡萄牙语 (pt)</option>
+                  <option value="es">西班牙语 (es)</option>
+                  <option value="ja">日文 (ja)</option>
+                  <option value="ko">韩文 (ko)</option>
+                  <option value="all">全部可用语言</option>
+                </select>
+              </label>
+              <label class="vkd-inline-label">
+                <span>导出格式</span>
+                <select id="dl-sub-only-format" class="vkd-select">
+                  <option value="srt_txt" selected>SRT + 纯文本 TXT（推荐）</option>
+                  <option value="srt">仅 SRT 字幕</option>
+                  <option value="txt">仅纯文本 TXT 文稿</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="vkd-control-group" data-pro-only="1">
+              <label class="vkd-inline-label" title="同时并行下载的视频任务数">
+                <span>并发</span>
+                <select id="dl-max-parallel" class="vkd-select vkd-select-sm">
+                  <option value="1">同时 1 个</option>
+                  <option value="2">同时 2 个</option>
+                  <option value="3" selected>同时 3 个</option>
+                  <option value="4">同时 4 个</option>
+                  <option value="6">同时 6 个</option>
+                  <option value="8">同时 8 个</option>
+                </select>
+              </label>
+              <label class="vkd-inline-label" title="单个视频的多线程并发连接数（直链自动启用 16 线程 aria2c 满血加速，分片流走多线程分片）">
+                <span>线程</span>
+                <select id="dl-threads" class="vkd-select vkd-select-sm">
+                  <option value="1">1 线程</option>
+                  <option value="4">4 线程</option>
+                  <option value="8">8 线程</option>
+                  <option value="12">12 线程</option>
+                  <option value="16" selected>16 线程</option>
+                </select>
+              </label>
+              <label class="vkd-check-label" title="视频下载完成后自动按「智能压缩」页的当前档位瘦身">
+                <input type="checkbox" id="dl-auto-compress">
+                <span>🗜️ 下完自动压缩</span>
+              </label>
+              <label class="vkd-check-label" title="只下载长视频的指定时间段，无需下完整片">
+                <input type="checkbox" id="dl-section-toggle">
+                <span>✂️ 片段截取</span>
+              </label>
+              <label class="vkd-check-label" id="dl-aria2-label" title="默认已启用内置 aria2c 16 线程极限直链加速（含 64MB 内存缓冲与防拖尾，支持直连/HTTP/SOCKS5，不兼容自动回退原生加速）">
+                <input type="checkbox" id="dl-use-aria2" checked>
+                <span>🚀 aria2c 16线程</span>
+              </label>
+              <label class="vkd-check-label" title="开启后在浏览器/微信复制视频链接时自动嗅探捕获（仅内存匹配，不上传不落盘）">
+                <input type="checkbox" id="dl-clip-watch">
+                <span>👁️ 剪贴板监听</span>
+              </label>
+              <select id="dl-clip-mode" class="vkd-select vkd-select-sm" style="display:none;" title="检测到剪贴板视频链接后的动作">
+                <option value="banner" selected>弹浮条提示</option>
+                <option value="auto_queue">静默自动入队</option>
+                <option value="auto_download">捕获即自动开下</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- 片段截取时间行（仅专业模式且勾选片段截取时显示） -->
+          <div id="dl-section-bar" class="vkd-section-bar" data-pro-only="1" style="display:none;">
+            <span class="vkd-dir-label">✂️ 只下载此区间：</span>
+            <input type="text" id="dl-sec-start" class="vkd-input vkd-time-input" placeholder="开始 如 00:01:20">
+            <span class="vkd-muted">至</span>
+            <input type="text" id="dl-sec-end" class="vkd-input vkd-time-input" placeholder="结束 如 00:03:00">
+            <span class="vkd-muted">留空一侧表示从片头或直到片尾，适合从 2 小时直播/长片中秒切几分钟素材</span>
+          </div>
+
+          <!-- 保存路径栏 -->
+          <div class="vkd-dir-bar">
+            <span class="vkd-dir-label"><svg class="vkd-ic vkd-ic-sm vkd-ic-amber"><use href="#ic-folder"/></svg><span>保存至</span></span>
+            <input type="text" id="dl-output-dir" class="vkd-dir-input" readonly placeholder="加载默认下载目录…">
+            <span id="dl-dir-free" class="vkd-disk-badge" style="display:none;" title="当前保存磁盘剩余可用空间"></span>
+            <button id="dl-btn-pick-dir" class="vkd-btn vkd-btn-xs">更改目录</button>
+            <button id="dl-btn-open-dir" class="vkd-btn vkd-btn-xs">打开文件夹</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 队列与历史标签栏 -->
+      <section class="vkd-workspace">
+        <div class="vkd-tabs-bar">
+          <div class="vkd-tabs">
+            <button class="vkd-tab active" data-view="queue">
+              <svg class="vkd-ic vkd-ic-sm"><use href="#ic-inbox"/></svg><span>下载队列</span> <span id="dl-queue-badge" class="vkd-badge">0</span>
+            </button>
+            <button class="vkd-tab" data-view="history">
+              <svg class="vkd-ic vkd-ic-sm vkd-ic-green"><use href="#ic-check-circle"/></svg><span>下载历史</span> <span id="dl-history-badge" class="vkd-badge">0</span>
+            </button>
+            <button class="vkd-tab" data-view="subs" data-pro-only="1" title="收藏常用 YouTube 频道或播放列表，一键查新只下新发布的视频">
+              <svg class="vkd-ic vkd-ic-sm vkd-ic-cyan"><use href="#ic-rss"/></svg><span>频道追更</span> <span id="dl-subs-badge" class="vkd-badge">0</span>
+            </button>
+          </div>
+
+          <div class="vkd-queue-actions" id="dl-queue-toolbar">
+            <button id="dl-btn-start-all" class="vkd-btn vkd-btn-primary vkd-btn-sm"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-download"/></svg><span>全部开始</span></button>
+            <button id="dl-btn-stop-all" class="vkd-btn vkd-btn-danger vkd-btn-sm" style="display:none;">⏹ 全部停止</button>
+            <button id="dl-btn-retry-failed" class="vkd-btn vkd-btn-secondary vkd-btn-sm" style="display:none;"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-refresh"/></svg><span>重试失败</span></button>
+            <button id="dl-btn-copy-failed" class="vkd-btn vkd-btn-ghost vkd-btn-sm" style="display:none;" title="复制所有失败任务的原视频链接，方便排查或转发"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-clipboard"/></svg><span>复制失败链接</span></button>
+            <button id="dl-btn-export-links" class="vkd-btn vkd-btn-ghost vkd-btn-sm" style="display:none;" data-pro-only="1" title="将当前队列链接导出为 .txt 清单备份（可直接拖回软件批量下载）">导出清单</button>
+            <button id="dl-btn-clear-done" class="vkd-btn vkd-btn-ghost vkd-btn-sm"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-trash"/></svg><span>清除已完成</span></button>
+          </div>
+
+          <div class="vkd-queue-actions" id="dl-history-toolbar" style="display:none;">
+            <input type="text" id="dl-history-search" class="vkd-input vkd-history-search" placeholder="搜索历史标题 / 作者 / 平台…">
+            <button id="dl-btn-clean-missing" class="vkd-btn vkd-btn-ghost vkd-btn-sm" style="display:none;" title="只清理本地已删除或已移走的失效历史记录"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-trash"/></svg><span>清理失效记录</span></button>
+            <button id="dl-btn-clear-history" class="vkd-btn vkd-btn-ghost vkd-btn-sm"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-trash"/></svg><span>清空历史记录</span></button>
+          </div>
+
+          <div class="vkd-queue-actions" id="dl-subs-toolbar" style="display:none;">
+            <input type="text" id="sub-add-url" class="vkd-input vkd-history-search" placeholder="粘贴频道或播放列表链接添加追更…">
+            <button id="sub-btn-add" class="vkd-btn vkd-btn-secondary vkd-btn-sm">＋ 订阅</button>
+            <button id="sub-btn-check-all" class="vkd-btn vkd-btn-primary vkd-btn-sm"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-refresh"/></svg><span>全部查新</span></button>
+          </div>
+        </div>
+
+        <!-- 队列列表 -->
+        <div id="dl-queue-view" class="vkd-list-wrap">
+          <div id="dl-queue-list" class="vkd-list"></div>
+          <div id="dl-queue-empty" class="vkd-empty">
+            <div class="vkd-empty-icon"><svg class="vkd-ic-lg"><use href="#ic-video"/></svg></div>
+            <div class="vkd-empty-title">粘贴视频链接即可开始高速下载</div>
+            <div class="vkd-empty-desc">
+              支持 <strong>YouTube（含 4K / Shorts / 播放列表）</strong>、<strong>Facebook（Reels / 视频 / 小组）</strong>、<strong>Instagram（Reels / 帖子）</strong> 及 TikTok 等千余网站。<br>
+              内置多线程分片加速 + 音视频自动高清合并，单链接可自动解析，多行粘贴可一键批量并发下载。
+            </div>
+          </div>
+        </div>
+
+        <!-- 历史记录列表 -->
+        <div id="dl-history-view" class="vkd-list-wrap" style="display:none;">
+          <div id="dl-history-list" class="vkd-list"></div>
+          <div id="dl-history-empty" class="vkd-empty">
+            <div class="vkd-empty-icon"><svg class="vkd-ic-lg"><use href="#ic-folder"/></svg></div>
+            <div class="vkd-empty-title">暂无已完成的下载记录</div>
+            <div class="vkd-empty-desc">下载完成的视频会自动归档在这里，方便一键播放、定位或送入智能压缩。</div>
+          </div>
+        </div>
+
+        <!-- 频道 / 播放列表追更列表（专业模式） -->
+        <div id="dl-subs-view" class="vkd-list-wrap" style="display:none;">
+          <div id="dl-subs-list" class="vkd-list"></div>
+          <div id="dl-subs-empty" class="vkd-empty">
+            <div class="vkd-empty-icon"><svg class="vkd-ic-lg"><use href="#ic-rss"/></svg></div>
+            <div class="vkd-empty-title">收藏常下载的频道或播放列表，一键追更查新</div>
+            <div class="vkd-empty-desc">
+              在上方粘贴 YouTube 频道主页或播放列表链接点「＋ 订阅」（或在播放列表弹窗点「收藏追更」）。<br>
+              以后只需点一下<strong>「全部查新」</strong>，自动对比已下记录，只拉取新发布的视频，再也不用一条条翻看。
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 主内容区：智能视频压缩面板 -->
+    <main id="panel-compress" class="vkd-main" style="display:none;">
+      <section class="vkd-hero">
+        <div class="vkd-input-card">
+          <!-- 拖拽 / 选择文件区 -->
+          <div id="cmp-dropzone" class="vkd-dropzone">
+            <div class="vkd-dropzone-left">
+              <span class="vkd-dropzone-icon"><svg style="width:22px;height:22px;"><use href="#ic-film"/></svg></span>
+              <div>
+                <div class="vkd-dropzone-title">拖入本地视频文件批量压缩，或从下载列表直接点「压缩」送入</div>
+                <div class="vkd-dropzone-sub">支持 MP4 / MKV / MOV / WEBM / AVI · 绝不覆盖原文件 · 内置 VMAF 人眼画质寻优与 SVT-AV1 / H.265 / H.264</div>
+              </div>
+            </div>
+            <button id="cmp-btn-pick" class="vkd-btn vkd-btn-primary vkd-btn-sm"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-folder"/></svg><span>选择视频文件</span></button>
+          </div>
+
+          <!-- 压缩模式卡片（简洁模式展示最常用的 2 项，专业模式展开全部 5 项） -->
+          <div class="vkd-mode-grid" id="cmp-mode-grid">
+            <button type="button" class="vkd-mode-card active" data-cmode="compat">
+              <div class="vkd-mode-title"><svg class="vkd-ic vkd-ic-sm vkd-ic-green"><use href="#ic-shield-check"/></svg><span>万能兼容</span></div>
+              <div class="vkd-mode-desc">H.264 · 发微信/手机/电脑 100% 可播</div>
+            </button>
+            <button type="button" class="vkd-mode-card" data-cmode="balanced" data-pro-only="1">
+              <div class="vkd-mode-title"><svg class="vkd-ic vkd-ic-sm vkd-ic-blue"><use href="#ic-layers"/></svg><span>高清省空间</span></div>
+              <div class="vkd-mode-desc">H.265 10-bit · 体积再省 35%~45%</div>
+            </button>
+            <button type="button" class="vkd-mode-card" data-cmode="extreme" data-pro-only="1">
+              <div class="vkd-mode-title"><svg class="vkd-ic vkd-ic-sm vkd-ic-violet"><use href="#ic-compress"/></svg><span>极限最小体积</span></div>
+              <div class="vkd-mode-desc">SVT-AV1 10-bit · 开源压缩天花板</div>
+            </button>
+            <button type="button" class="vkd-mode-card" data-cmode="editing" data-pro-only="1">
+              <div class="vkd-mode-title"><svg class="vkd-ic vkd-ic-sm vkd-ic-cyan"><use href="#ic-film"/></svg><span>剪辑友好</span></div>
+              <div class="vkd-mode-desc">H.264 恒定帧率 CFR · 剪映/PR 不卡顿</div>
+            </button>
+            <button type="button" class="vkd-mode-card" data-cmode="target_size">
+              <div class="vkd-mode-title"><svg class="vkd-ic vkd-ic-sm vkd-ic-amber"><use href="#ic-target"/></svg><span>指定目标大小</span></div>
+              <div class="vkd-mode-desc">2-Pass 精准控体积 · 卡进指定 MB</div>
+            </button>
+          </div>
+
+          <!-- 参数细调行 -->
+          <div class="vkd-preset-bar">
+            <div class="vkd-control-group" id="cmp-quality-group">
+              <label class="vkd-inline-label">
+                <span>画质档位</span>
+                <select id="cmp-quality-tier" class="vkd-select">
+                  <option value="high">接近无损（高画质）</option>
+                  <option value="balanced" selected>高清推荐（均衡）</option>
+                  <option value="small">极致瘦身（更小体积）</option>
+                </select>
+              </label>
+
+              <label class="vkd-check-label" id="cmp-smart-vmaf-label" data-pro-only="1" title="ab-av1 同款闭环：先抽取代表样片用 libvmaf 二分法自动找到最小体积且肉眼不糊的 CRF">
+                <input type="checkbox" id="cmp-smart-vmaf" checked>
+                <span>🧠 VMAF 智算极限画质</span>
+              </label>
+
+              <label class="vkd-check-label" id="cmp-gpu-label" data-pro-only="1" title="使用显卡硬件加速编码（速度提升 5~15 倍）">
+                <input type="checkbox" id="cmp-use-gpu">
+                <span id="cmp-gpu-text">⚡ 显卡加速（检测中…）</span>
+              </label>
+            </div>
+
+            <div class="vkd-control-group" id="cmp-target-group" style="display:none;">
+              <span class="vkd-inline-label">目标上限：</span>
+              <button type="button" class="vkd-btn vkd-btn-xs cmp-mb-quick" data-mb="15">15 MB</button>
+              <button type="button" class="vkd-btn vkd-btn-xs cmp-mb-quick" data-mb="25">25 MB</button>
+              <button type="button" class="vkd-btn vkd-btn-xs cmp-mb-quick" data-mb="50">50 MB</button>
+              <button type="button" class="vkd-btn vkd-btn-xs cmp-mb-quick" data-mb="100">100 MB</button>
+              <label class="vkd-inline-label">
+                <input type="number" id="cmp-target-mb" class="vkd-input" value="25" min="2" max="4096" style="width:78px; flex:none;">
+                <span>MB</span>
+              </label>
+            </div>
+
+            <div class="vkd-divider" data-pro-only="1"></div>
+
+            <label class="vkd-inline-label" data-pro-only="1">
+              <span>分辨率</span>
+              <select id="cmp-max-height" class="vkd-select vkd-select-sm">
+                <option value="0" selected>保持原分辨率</option>
+                <option value="1080">限制 ≤1080p</option>
+                <option value="720">限制 ≤720p</option>
+              </select>
+            </label>
+          </div>
+
+          <!-- 压缩输出目录 -->
+          <div class="vkd-dir-bar">
+            <span class="vkd-dir-label"><svg class="vkd-ic vkd-ic-sm vkd-ic-amber"><use href="#ic-folder"/></svg><span>压缩输出</span></span>
+            <input type="text" id="cmp-output-dir" class="vkd-dir-input" readonly placeholder="默认保存在原视频同目录（自动加后缀，不覆盖原文件）">
+            <span id="cmp-dir-free" class="vkd-disk-badge" style="display:none;" title="压缩输出磁盘剩余可用空间"></span>
+            <button id="cmp-btn-pick-dir" class="vkd-btn vkd-btn-xs">更改目录</button>
+            <button id="cmp-btn-reset-dir" class="vkd-btn vkd-btn-xs" style="display:none;">恢复同目录</button>
+            <button id="cmp-btn-open-dir" class="vkd-btn vkd-btn-xs">打开文件夹</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 压缩队列区 -->
+      <section class="vkd-workspace">
+        <div class="vkd-tabs-bar">
+          <div class="vkd-tabs">
+            <span class="vkd-tab active" style="cursor:default;">
+              <svg class="vkd-ic vkd-ic-sm"><use href="#ic-compress"/></svg><span>压缩队列</span> <span id="cmp-queue-badge" class="vkd-badge">0</span>
+            </span>
+          </div>
+          <div class="vkd-queue-actions">
+            <button id="cmp-btn-start-all" class="vkd-btn vkd-btn-primary vkd-btn-sm" disabled><svg class="vkd-ic vkd-ic-sm"><use href="#ic-compress"/></svg><span>全部开始压缩</span></button>
+            <button id="cmp-btn-stop-all" class="vkd-btn vkd-btn-danger vkd-btn-sm" style="display:none;">⏹ 停止压缩</button>
+            <button id="cmp-btn-trash-sources" class="vkd-btn vkd-btn-secondary vkd-btn-sm" style="display:none;" title="将所有已成功压缩的原大视频一次性安全移入系统回收站释放空间（可随时还原）"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-trash"/></svg><span>清理原文件</span></button>
+            <button id="cmp-btn-clear-done" class="vkd-btn vkd-btn-ghost vkd-btn-sm"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-trash"/></svg><span>清除已完成</span></button>
+          </div>
+        </div>
+
+        <div class="vkd-list-wrap">
+          <div id="cmp-queue-list" class="vkd-list"></div>
+          <div id="cmp-queue-empty" class="vkd-empty">
+            <div class="vkd-empty-icon"><svg class="vkd-ic-lg"><use href="#ic-compress"/></svg></div>
+            <div class="vkd-empty-title">把视频拖进来，或从下载页点「压缩」即可开始</div>
+            <div class="vkd-empty-desc">
+              默认启用 <strong>VMAF 人眼画质寻优（ab-av1 同款）</strong>：先抽样测算，再压到肉眼几乎无损的最小体积。<br>
+              发微信 / 手机选<strong>「万能兼容 H.264」</strong>，存硬盘选<strong>「极限最小 SVT-AV1 10-bit」</strong>，限大小选<strong>「指定目标大小」</strong>。
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 主内容区：小丸风格实用工具箱（专业模式专属） -->
+    <main id="panel-tools" class="vkd-main" style="display:none;">
+      <div class="vkd-tools-scroll">
+        <!-- 工具 0：可视化拖动秒切片段 -->
+        <section class="vkd-tool-card vkd-trim-card" data-tool-drop="trim">
+          <div class="vkd-setting-row" style="justify-content:space-between; align-items:flex-start; flex-wrap:wrap;">
+            <div class="vkd-tool-head">
+              <div class="vkd-tool-title"><svg class="vkd-ic vkd-ic-accent"><use href="#ic-scissors"/></svg><span>可视化拖动秒切片段（本地预览 · 1 秒无损切素材）</span></div>
+              <div class="vkd-tool-desc">直接把视频拖到此卡片或点右侧选择，拖动起点/终点滑块或「设为当前点」，支持 1 秒无损秒切或帧级精准裁剪（不覆盖原文件）。</div>
+            </div>
+            <div class="vkd-setting-row" style="min-width:280px; flex:1; max-width:460px;">
+              <input type="text" id="tool-trim-video" class="vkd-input" readonly placeholder="拖入或选择要裁剪的本地 MP4 / MKV / MOV 视频…">
+              <button id="tool-trim-pick" class="vkd-btn vkd-btn-secondary vkd-btn-sm"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-folder"/></svg><span>选择视频</span></button>
+            </div>
+          </div>
+
+          <div id="tool-trim-stage" class="vkd-trim-stage">
+            <div class="vkd-trim-player-wrap">
+              <video id="tool-trim-player" class="vkd-trim-video" controls preload="metadata"></video>
+              <div id="tool-trim-placeholder" class="vkd-trim-placeholder">🎬 直接把视频拖进来，或点右上角「选择视频」载入画面预览</div>
+            </div>
+            <div class="vkd-trim-controls">
+              <div class="vkd-trim-slider-row">
+                <span class="vkd-trim-tag">起点</span>
+                <input type="text" id="tool-trim-start-input" class="vkd-input vkd-trim-time-input" value="00:00.0" disabled title="可直接输入时间（如 05:12 或 05:12.5）按回车跳转">
+                <button type="button" id="tool-trim-start-minus" class="vkd-btn vkd-btn-xs vkd-trim-nudge" disabled title="起点减 1 秒">-1s</button>
+                <button type="button" id="tool-trim-start-plus" class="vkd-btn vkd-btn-xs vkd-trim-nudge" disabled title="起点加 1 秒">+1s</button>
+                <input type="range" id="tool-trim-start-range" class="vkd-range" min="0" max="100" step="0.1" value="0" disabled>
+                <button id="tool-trim-set-start" class="vkd-btn vkd-btn-xs" disabled title="快捷键 I">⏱ 设为当前点 (I)</button>
+              </div>
+              <div class="vkd-trim-slider-row">
+                <span class="vkd-trim-tag">终点</span>
+                <input type="text" id="tool-trim-end-input" class="vkd-input vkd-trim-time-input" value="00:00.0" disabled title="可直接输入时间（如 12:30 或 12:30.5）按回车跳转">
+                <button type="button" id="tool-trim-end-minus" class="vkd-btn vkd-btn-xs vkd-trim-nudge" disabled title="终点减 1 秒">-1s</button>
+                <button type="button" id="tool-trim-end-plus" class="vkd-btn vkd-btn-xs vkd-trim-nudge" disabled title="终点加 1 秒">+1s</button>
+                <input type="range" id="tool-trim-end-range" class="vkd-range" min="0" max="100" step="0.1" value="0" disabled>
+                <button id="tool-trim-set-end" class="vkd-btn vkd-btn-xs" disabled title="快捷键 O">⏱ 设为当前点 (O)</button>
+              </div>
+              <div class="vkd-setting-row" style="flex-wrap:wrap; margin-top:4px; gap:6px;">
+                <span id="tool-trim-dur-label" class="vkd-chip">片段：未载入</span>
+                <select id="tool-trim-mode" class="vkd-select vkd-select-sm">
+                  <option value="fast" selected>⚡ 1 秒无损秒切</option>
+                  <option value="precise">🎯 精准帧切</option>
+                </select>
+                <button id="tool-trim-preview-seg" class="vkd-btn vkd-btn-secondary vkd-btn-sm" disabled>▶ 试看</button>
+                <button id="tool-trim-snap" class="vkd-btn vkd-btn-secondary vkd-btn-sm" disabled title="导出当前画面原分辨率高清 PNG 剧照（快捷键 S）">📸 截帧</button>
+                <button id="tool-trim-add-seg" class="vkd-btn vkd-btn-secondary vkd-btn-sm" disabled title="把当前起止区间加入批量切片清单，可连续标记多段后一口气导出（快捷键 A）">➕ 加片段</button>
+                <button id="tool-trim-run" class="vkd-btn vkd-btn-primary vkd-btn-sm" style="margin-left:auto;" disabled>✂️ 导出片段</button>
+              </div>
+              <div id="tool-trim-batch-bar" class="vkd-trim-batch-bar" style="display:none;">
+                <div id="tool-trim-batch-chips" class="vkd-trim-batch-chips"></div>
+                <div class="vkd-setting-row" style="flex-shrink:0;">
+                  <button id="tool-trim-batch-clear" class="vkd-btn vkd-btn-ghost vkd-btn-xs">清空</button>
+                  <button id="tool-trim-batch-run" class="vkd-btn vkd-btn-primary vkd-btn-xs">✂️ 批量导出 (0)</button>
+                </div>
+              </div>
+              <div class="vkd-trim-hint">⌨️ 长视频精准定位：直接敲时间回车 · 空格 播放/暂停 · ←/→ 微调 1 秒（Shift 5 秒）· I 起点 · O 终点 · A 加多段切片 · S 截当前帧</div>
+            </div>
+          </div>
+        </section>
+
+        <div class="vkd-tools-grid">
+          <!-- 工具 1：无损合并多个视频 -->
+          <section class="vkd-tool-card" data-tool-drop="concat">
+            <div class="vkd-tool-head">
+              <div class="vkd-tool-title"><svg class="vkd-ic vkd-ic-cyan"><use href="#ic-link"/></svg><span>无损合并多个视频（1 秒拼接 / 异构自动适配）</span></div>
+              <div class="vkd-tool-desc">把 2 个及以上视频拖到此卡片按顺序合并：同规格 1 秒无损拼接，不同分辨率自动居中统一转码无缝合片。</div>
+            </div>
+            <div id="tool-concat-list" class="vkd-concat-list">
+              <div class="vkd-concat-empty">拖入多个视频文件到这里，或点下方「添加视频」按顺序拼接</div>
+            </div>
+            <div class="vkd-setting-row" style="flex-wrap:wrap; margin-top:auto;">
+              <button id="tool-concat-add" class="vkd-btn vkd-btn-secondary vkd-btn-sm">＋ 添加视频</button>
+              <button id="tool-concat-clear" class="vkd-btn vkd-btn-ghost vkd-btn-sm">清空</button>
+              <button id="tool-concat-run" class="vkd-btn vkd-btn-primary vkd-btn-sm" style="margin-left:auto;" disabled><svg class="vkd-ic vkd-ic-sm"><use href="#ic-link"/></svg><span>立即合并</span></button>
+            </div>
+          </section>
+
+          <!-- 工具 2：硬字幕烧录 -->
+          <section class="vkd-tool-card" data-tool-drop="sub">
+            <div class="vkd-tool-head">
+              <div class="vkd-tool-title"><svg class="vkd-ic vkd-ic-amber"><use href="#ic-subtitles"/></svg><span>硬字幕烧录（SRT / ASS 压进画面）</span></div>
+              <div class="vkd-tool-desc">支持同时拖入视频 + 字幕文件自动对号入座，压进画面后微信、手机、电视 100% 显示字幕（支持中文路径）。</div>
+            </div>
+            <div class="vkd-tool-field">
+              <label>源视频</label>
+              <div class="vkd-setting-row">
+                <input type="text" id="tool-sub-video" class="vkd-input" readonly placeholder="拖入或选择 MP4 / MKV / MOV 等视频…">
+                <button id="tool-sub-pick-video" class="vkd-btn vkd-btn-secondary vkd-btn-sm">浏览</button>
+              </div>
+            </div>
+            <div class="vkd-tool-field">
+              <label>字幕文件</label>
+              <div class="vkd-setting-row">
+                <input type="text" id="tool-sub-file" class="vkd-input" readonly placeholder="拖入或选择 .srt / .ass / .vtt 字幕…">
+                <button id="tool-sub-pick-file" class="vkd-btn vkd-btn-secondary vkd-btn-sm">浏览</button>
+              </div>
+            </div>
+            <div class="vkd-setting-row" style="flex-wrap:wrap; margin-top:auto;">
+              <select id="tool-sub-style" class="vkd-select vkd-select-sm" title="字幕视觉样式（仅对 SRT/VTT 生效；ASS 保留原特效）">
+                <option value="white" selected>影视白字黑边</option>
+                <option value="yellow">电影醒目黄字</option>
+                <option value="box">半透黑底字幕条</option>
+              </select>
+              <label class="vkd-inline-label"><span>字号</span><input type="number" id="tool-sub-size" class="vkd-input" value="22" min="12" max="64" style="width:54px;flex:none;"></label>
+              <label class="vkd-inline-label"><span>底边距</span><input type="number" id="tool-sub-margin" class="vkd-input" value="28" min="8" max="160" style="width:54px;flex:none;"></label>
+              <button id="tool-sub-run" class="vkd-btn vkd-btn-primary vkd-btn-sm" style="margin-left:auto;">🔥 开始烧录</button>
+            </div>
+          </section>
+
+          <!-- 工具 3：无损秒转 MP4 -->
+          <section class="vkd-tool-card" data-tool-drop="remux">
+            <div class="vkd-tool-head">
+              <div class="vkd-tool-title"><svg class="vkd-ic vkd-ic-blue"><use href="#ic-repeat"/></svg><span>无损秒转 MP4（重封装）</span></div>
+              <div class="vkd-tool-desc">拖入 MKV / WEBM / FLV / TS / MOV 秒级无损换壳为通用 MP4，不重新压画质、1GB 文件通常几秒完成。</div>
+            </div>
+            <div class="vkd-tool-field">
+              <label>源视频</label>
+              <div class="vkd-setting-row">
+                <input type="text" id="tool-remux-video" class="vkd-input" readonly placeholder="拖入或选择要转 MP4 的视频文件…">
+                <button id="tool-remux-pick" class="vkd-btn vkd-btn-secondary vkd-btn-sm">浏览</button>
+              </div>
+            </div>
+            <div class="vkd-setting-row" style="margin-top:auto;">
+              <span class="vkd-muted">原文件保持不动，输出 *_remux.mp4</span>
+              <button id="tool-remux-run" class="vkd-btn vkd-btn-primary vkd-btn-sm" style="margin-left:auto;"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-zap"/></svg><span>1 秒转 MP4</span></button>
+            </div>
+          </section>
+
+          <!-- 工具 4：无损抽音频 / 音量增强 / 去除原声 -->
+          <section class="vkd-tool-card" data-tool-drop="audio">
+            <div class="vkd-tool-head">
+              <div class="vkd-tool-title"><svg class="vkd-ic vkd-ic-violet"><use href="#ic-music"/></svg><span>提取音频 / 音量增强 / 去除原声</span></div>
+              <div class="vkd-tool-desc">一键抽出高音质音频、广播级响度增强解决视频声音太小（画面无损），或 1 秒导出静音纯画面视频。</div>
+            </div>
+            <div class="vkd-tool-field">
+              <label>源视频</label>
+              <div class="vkd-setting-row">
+                <input type="text" id="tool-audio-video" class="vkd-input" readonly placeholder="拖入或选择视频文件…">
+                <button id="tool-audio-pick" class="vkd-btn vkd-btn-secondary vkd-btn-sm">浏览</button>
+              </div>
+            </div>
+            <div class="vkd-setting-row" style="margin-top:auto;">
+              <select id="tool-audio-mode" class="vkd-select" style="flex:1;">
+                <option value="extract_mp3_320">提取 MP3（320K 高品质）</option>
+                <option value="extract_mp3_192" selected>提取 MP3（192K 标准）</option>
+                <option value="extract_m4a">提取 M4A（AAC 无损直抽）</option>
+                <option value="extract_wav">提取 WAV（无损未压缩）</option>
+                <option value="normalize">🔊 视频音量响度增强（画面无损，防声音太小）</option>
+                <option value="mute">🔇 无损去除原声（导出静音 MP4）</option>
+              </select>
+              <button id="tool-audio-run" class="vkd-btn vkd-btn-primary vkd-btn-sm">▶ 开始处理</button>
+            </div>
+          </section>
+        </div>
+
+        <!-- 实用工具状态与输出区 -->
+        <section class="vkd-tool-status-card" id="tool-status-card">
+          <div class="vkd-setting-row" style="justify-content:space-between;">
+            <strong id="tool-status-text">就绪：选择上方任意工具开始处理（输出自动保存在原文件同目录）</strong>
+            <div class="vkd-setting-row">
+              <button id="tool-btn-play" class="vkd-btn vkd-btn-secondary vkd-btn-sm" style="display:none;">▶ 播放结果</button>
+              <button id="tool-btn-reveal" class="vkd-btn vkd-btn-secondary vkd-btn-sm" style="display:none;">📂 定位文件</button>
+              <button id="tool-btn-stop" class="vkd-btn vkd-btn-danger vkd-btn-sm" style="display:none;">⏹ 停止</button>
+            </div>
+          </div>
+          <div class="vkd-progress-track" style="margin-top:10px;">
+            <div id="tool-progress-fill" class="vkd-progress-fill" style="width:0%;"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- 底部状态条 -->
+    <footer class="vkd-footer">
+      <div id="dl-footer-summary" class="vkd-footer-left">就绪 · 多线程下载已启用</div>
+      <div id="dl-footer-engine" class="vkd-footer-right">正在检查内置下载引擎…</div>
+    </footer>
+  </div>
+
+  <!-- 侧滑设置抽屉 -->
+  <div id="dl-settings-backdrop" class="vkd-drawer-backdrop" style="display:none;"></div>
+  <aside id="dl-settings-drawer" class="vkd-drawer" aria-hidden="true">
+    <div class="vkd-drawer-header">
+      <h2 style="display:inline-flex;align-items:center;gap:8px;"><svg class="vkd-ic vkd-ic-accent"><use href="#ic-settings"/></svg><span>下载设置与账号</span></h2>
+      <button id="dl-close-settings" class="vkd-icon-btn" title="关闭">✕</button>
+    </div>
+
+    <div class="vkd-drawer-body">
+      <!-- 0. 一键环境与网络体检 -->
+      <section class="vkd-setting-card">
+        <div class="vkd-setting-row" style="justify-content:space-between;">
+          <div class="vkd-setting-title"><svg class="vkd-ic vkd-ic-green"><use href="#ic-activity"/></svg><span>一键环境与网络体检</span></div>
+          <button id="set-run-diag" class="vkd-btn vkd-btn-primary vkd-btn-xs">立即体检</button>
+        </div>
+        <div id="set-diag-result" class="vkd-status-box">遇到下载失败时点「立即体检」，3 秒定位代理、站点连通性、磁盘空间和内置组件状态。</div>
+      </section>
+
+      <!-- 1. 网络与代理 -->
+      <section class="vkd-setting-card">
+        <div class="vkd-setting-title"><svg class="vkd-ic vkd-ic-blue"><use href="#ic-globe"/></svg><span>网络与代理</span></div>
+        <div class="vkd-setting-desc">默认直连网络（不使用 VPN/代理）；若需通过本机 VPN 下载，可切换自动检测或手动填写代理地址。</div>
+        <div class="vkd-setting-row">
+          <select id="set-proxy-mode" class="vkd-select" style="flex:1;">
+            <option value="none" selected>直连（默认，不使用 VPN / 代理）</option>
+            <option value="auto">自动检测系统代理 / 本机 VPN</option>
+            <option value="custom">手动指定代理地址</option>
+          </select>
+          <button id="set-proxy-refresh" class="vkd-btn vkd-btn-secondary vkd-btn-sm"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-refresh"/></svg><span>重新检测</span></button>
+        </div>
+        <div class="vkd-setting-row" id="set-proxy-custom-row" style="display:none; margin-top:8px;">
+          <input type="text" id="set-proxy-custom" class="vkd-input" placeholder="例如 socks5://127.0.0.1:1080 或 http://127.0.0.1:7890">
+          <button id="set-proxy-save" class="vkd-btn vkd-btn-primary vkd-btn-sm">保存</button>
+        </div>
+        <div id="set-net-status" class="vkd-status-box">正在检测网络环境…</div>
+      </section>
+
+      <!-- 2. 三站一体化登录 -->
+      <section class="vkd-setting-card">
+        <div class="vkd-setting-title"><svg class="vkd-ic vkd-ic-amber"><use href="#ic-key"/></svg><span>账号登录（调用电脑正版浏览器，免折腾 Cookie）</span></div>
+        <div class="vkd-setting-desc">公开的 YouTube / Facebook / Instagram（Reels 与公开帖）视频默认免登录即可直接下载；仅遇私密帖、会员/限龄或强风控视频时，再点「一键登录」借用本机正版 Chrome / Edge 独立窗口登录（不碰日常记录、不被 Google 判为不安全，登录态仅存本机）。</div>
+        <div class="vkd-setting-row" id="set-login-browser-bar" style="justify-content:space-between;">
+          <span id="set-login-browser-hint" class="vkd-muted">正在检测本机正版浏览器…</span>
+          <button id="set-login-cancel" class="vkd-btn vkd-btn-danger vkd-btn-xs" style="display:none;">✕ 取消正在进行的登录</button>
+        </div>
+
+        <div class="vkd-site-grid">
+          <div class="vkd-site-chip">
+            <div class="vkd-site-head">
+              <span class="vkd-site-name"><svg class="vkd-ic-brand"><use href="#ic-brand-youtube"/></svg><span>YouTube</span></span>
+              <span id="site-st-youtube" class="vkd-site-state">未登录</span>
+            </div>
+            <div class="vkd-site-actions">
+              <button class="vkd-btn vkd-btn-primary vkd-btn-xs" id="btn-login-youtube" data-login-site="youtube"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-key"/></svg><span>一键登录</span></button>
+              <button class="vkd-link-btn" id="btn-logout-youtube" data-clear-site="youtube" style="display:none;">退出</button>
+            </div>
+          </div>
+          <div class="vkd-site-chip">
+            <div class="vkd-site-head">
+              <span class="vkd-site-name"><svg class="vkd-ic-brand"><use href="#ic-brand-facebook"/></svg><span>Facebook</span></span>
+              <span id="site-st-facebook" class="vkd-site-state">未登录</span>
+            </div>
+            <div class="vkd-site-actions">
+              <button class="vkd-btn vkd-btn-primary vkd-btn-xs" id="btn-login-facebook" data-login-site="facebook"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-key"/></svg><span>一键登录</span></button>
+              <button class="vkd-link-btn" id="btn-logout-facebook" data-clear-site="facebook" style="display:none;">退出</button>
+            </div>
+          </div>
+          <div class="vkd-site-chip">
+            <div class="vkd-site-head">
+              <span class="vkd-site-name"><svg class="vkd-ic-brand"><use href="#ic-brand-instagram"/></svg><span>Instagram</span></span>
+              <span id="site-st-instagram" class="vkd-site-state">未登录</span>
+            </div>
+            <div class="vkd-site-actions">
+              <button class="vkd-btn vkd-btn-primary vkd-btn-xs" id="btn-login-instagram" data-login-site="instagram"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-key"/></svg><span>一键登录</span></button>
+              <button class="vkd-link-btn" id="btn-logout-instagram" data-clear-site="instagram" style="display:none;">退出</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 高级：手动导入 Cookie（仅专业模式显示，默认折叠，不打扰新手） -->
+        <details id="set-advanced-cookie-details" class="vkd-advanced-details" data-pro-only="1">
+          <summary>🔧 高级：手动粘贴 Cookie / 指定浏览器（备用）</summary>
+          <div class="vkd-advanced-body">
+            <div class="vkd-muted" style="margin-bottom:6px;">若极少数情况下内置登录窗口被 Google/平台拦截，可在此粘贴浏览器导出的 Cookie（支持 Share Your Cookies、Cookie-Editor JSON、cookies.txt、单行格式）。</div>
+            <textarea id="set-cookie-text" class="vkd-textarea" rows="3" spellcheck="false"
+              placeholder="粘贴导出的 Cookie 内容…"></textarea>
+            <div class="vkd-setting-row" style="margin-top:8px;">
+              <select id="set-cookie-site" class="vkd-select">
+                <option value="youtube">单行站点：YouTube</option>
+                <option value="facebook">单行站点：Facebook</option>
+                <option value="instagram">单行站点：Instagram</option>
+              </select>
+              <button id="set-cookie-import" class="vkd-btn vkd-btn-primary vkd-btn-sm">✅ 导入</button>
+              <button id="set-cookie-clear-all" class="vkd-btn vkd-btn-ghost vkd-btn-sm">全部清除</button>
+            </div>
+
+            <div class="vkd-setting-subrow">
+              <label class="vkd-inline-label" style="flex:1;">
+                <span>指定浏览器：</span>
+                <select id="set-cookies-browser" class="vkd-select" style="flex:1;">
+                  <option value="">不从浏览器读取</option>
+                  <option value="firefox">Firefox 浏览器</option>
+                  <option value="chrome">Chrome 浏览器</option>
+                  <option value="edge">Edge 浏览器</option>
+                  <option value="brave">Brave 浏览器</option>
+                  <option value="file">本地 cookies.txt 文件</option>
+                </select>
+              </label>
+            </div>
+            <div class="vkd-setting-row" id="set-cookies-file-row" style="display:none; margin-top:8px;">
+              <input type="text" id="set-cookies-file" class="vkd-input" placeholder="输入 cookies.txt 完整路径">
+              <button id="set-cookies-file-save" class="vkd-btn vkd-btn-secondary vkd-btn-sm">保存</button>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- 3. 文件命名与自动化 -->
+      <section class="vkd-setting-card">
+        <div class="vkd-setting-title"><svg class="vkd-ic vkd-ic-cyan"><use href="#ic-sliders"/></svg><span>文件命名与操作习惯</span></div>
+        <div class="vkd-setting-row">
+          <label class="vkd-inline-label" style="flex:1;">
+            <span>文件名规则</span>
+            <select id="set-naming" class="vkd-select" style="flex:1;">
+              <option value="title_id">智能清理标题 [视频ID]（推荐，不超长不乱码）</option>
+              <option value="uploader_title_id">作者 - 标题 [视频ID]</option>
+              <option value="id_only">仅视频 ID（最简短）</option>
+            </select>
+          </label>
+        </div>
+        <div class="vkd-setting-row" style="margin-top:6px;">
+          <label class="vkd-inline-label" style="flex:1;" title="防止 YouTube 自动 AI 配音误下；多音轨视频也可在队列卡片里单独切换">
+            <span>🎙️ 音轨语言</span>
+            <select id="set-audio-lang" class="vkd-select" style="flex:1;">
+              <option value="original" selected>原声优先（防 YouTube 自动 AI 配音，推荐）</option>
+              <option value="default">跟随平台默认</option>
+              <option value="zh">优先中文音轨</option>
+              <option value="en">优先英语音轨</option>
+              <option value="pt">优先葡萄牙语音轨</option>
+              <option value="es">优先西班牙语音轨</option>
+              <option value="ja">优先日语音轨</option>
+              <option value="ko">优先韩语音轨</option>
+            </select>
+          </label>
+        </div>
+        <div class="vkd-setting-row" style="margin-top:6px;">
+          <label class="vkd-inline-label" style="flex:1;">
+            <span>🎞️ 编码兼容</span>
+            <select id="set-codec-pref" class="vkd-select" style="flex:1;">
+              <option value="h264" selected>通用 H.264 优先（推荐，兼顾画质与兼容）</option>
+              <option value="strict_h264">📱 强制手机/微信/剪映兼容（纯 H.264+AAC，防黑屏静音）</option>
+              <option value="best_codec">原码流高画质（优先 4K/HDR AV1/VP9，更清更省空间）</option>
+            </select>
+          </label>
+        </div>
+        <div class="vkd-setting-row" data-pro-only="1" style="margin-top:6px;">
+          <label class="vkd-inline-label" style="flex:1;" title="内置 SponsorBlock：下载 YouTube 长视频/教程时自动跳过片中口播赞助广告">
+            <span>🚫 去恰饭广告</span>
+            <select id="set-sponsorblock" class="vkd-select" style="flex:1;">
+              <option value="" selected>关闭（保留完整原片）</option>
+              <option value="remove_sponsor">自动剪掉口播赞助广告（SponsorBlock）</option>
+              <option value="remove_all">剪掉赞助 + 推广 + 片头片尾</option>
+              <option value="mark">仅标记广告章节（不删剪画面）</option>
+            </select>
+          </label>
+        </div>
+        <div class="vkd-setting-row" style="margin-top:6px;">
+          <label class="vkd-inline-label" style="flex:1;">
+            <span>📋 剪贴板监听</span>
+            <select id="set-clip-mode" class="vkd-select" style="flex:1;">
+              <option value="off" selected>关闭（默认）</option>
+              <option value="banner">开启：复制链接弹快捷提示条</option>
+              <option value="auto_queue">开启：静默自动加入下载队列（连复制多条最爽）</option>
+              <option value="auto_download">开启：捕获链接立即后台自动开下</option>
+            </select>
+          </label>
+        </div>
+        <label class="vkd-check-row">
+          <input type="checkbox" id="set-auto-uploader-dir">
+          <span>📁 按频道 / 播放列表自动建子文件夹分类保存</span>
+        </label>
+        <label class="vkd-check-row">
+          <input type="checkbox" id="set-auto-parse" checked>
+          <span>粘贴单条视频链接时自动开始解析</span>
+        </label>
+        <label class="vkd-check-row">
+          <input type="checkbox" id="set-auto-download">
+          <span>单条链接解析完成后立即自动开始下载</span>
+        </label>
+        <div class="vkd-setting-row" style="justify-content:space-between; margin-top:4px;">
+          <label class="vkd-check-row" style="margin:0;">
+            <input type="checkbox" id="set-use-archive">
+            <span>跳过已下载过的视频（防重复下载，<span id="set-archive-count">已记录 0 条</span>）</span>
+          </label>
+          <button id="set-archive-clear" class="vkd-link-btn">清空记录</button>
+        </div>
+        <div class="vkd-setting-row" style="margin-top:4px;">
+          <label class="vkd-inline-label" style="flex:1;">
+            <span>下载限速</span>
+            <select id="set-limit-rate" class="vkd-select" style="flex:1;">
+              <option value="" selected>不限速（全速下载，推荐）</option>
+              <option value="20M">限速 20 MB/s</option>
+              <option value="10M">限速 10 MB/s（边下边刷剧不卡网）</option>
+              <option value="5M">限速 5 MB/s（办公 / 会议友好）</option>
+              <option value="2M">限速 2 MB/s（后台静默慢下）</option>
+            </select>
+          </label>
+        </div>
+        <div class="vkd-setting-row" data-pro-only="1" style="margin-top:4px;">
+          <label class="vkd-inline-label" style="flex:1;">
+            <span>播放列表 / 频道解析上限</span>
+            <select id="set-max-entries" class="vkd-select" style="flex:1;">
+              <option value="50" selected>最新 50 条（推荐，防卡死）</option>
+              <option value="100">最新 100 条</option>
+              <option value="200">最新 200 条</option>
+              <option value="0">不限制（超大频道解析较慢）</option>
+            </select>
+          </label>
+        </div>
+        <label class="vkd-check-row">
+          <input type="checkbox" id="set-force-ipv4">
+          <span>🛡️ 优先使用 IPv4 网络（防 VPN 共享 IPv6 触发 YouTube 机器人风控）</span>
+        </label>
+        <div class="vkd-setting-row" data-pro-only="1" style="margin-top:6px;">
+          <label class="vkd-inline-label" style="flex:1;" title="下载带防盗链保护的直链 / M3U8 / 嵌入视频时填写来源网页网址，平时留空即可">
+            <span>🔗 防盗链 Referer</span>
+            <input type="text" id="set-custom-referer" class="vkd-input" placeholder="选填，如 https://example.com/（平时留空）">
+          </label>
+        </div>
+        <div class="vkd-setting-row" style="justify-content:space-between; margin-top:6px;">
+          <span class="vkd-muted">清理中断下载残留的 .part / .ytdl 临时碎片文件</span>
+          <button id="set-clean-temps" class="vkd-btn vkd-btn-secondary vkd-btn-xs">🧹 清理残留碎片</button>
+        </div>
+      </section>
+
+      <!-- 4. 下载引擎 -->
+      <section class="vkd-setting-card">
+        <div class="vkd-setting-title"><svg class="vkd-ic vkd-ic-violet"><use href="#ic-cpu"/></svg><span>内置下载引擎</span></div>
+        <div class="vkd-engine-grid vkd-engine-grid-4">
+          <div class="vkd-engine-item"><span>yt-dlp 内核</span><strong id="eng-ytdlp">检测中…</strong></div>
+          <div class="vkd-engine-item"><span>YouTube JS</span><strong id="eng-node">检测中…</strong></div>
+          <div class="vkd-engine-item"><span>FFmpeg 引擎</span><strong id="eng-ffmpeg">检测中…</strong></div>
+          <div class="vkd-engine-item"><span>aria2c 16线程</span><strong id="eng-aria2">检测中…</strong></div>
+        </div>
+        <div class="vkd-setting-row" style="margin-top:10px;">
+          <button id="set-engine-update" class="vkd-btn vkd-btn-secondary vkd-btn-sm"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-refresh"/></svg><span>一键更新下载引擎</span></button>
+          <span id="set-engine-msg" class="vkd-muted">YouTube/IG 改版时可一键升级内核</span>
+        </div>
+      </section>
+
+      <!-- 5. 软件版本与 GitHub 更新 -->
+      <section class="vkd-setting-card">
+        <div class="vkd-setting-row" style="justify-content:space-between;">
+          <div>
+            <div class="vkd-setting-title"><svg class="vkd-ic vkd-ic-green"><use href="#ic-refresh"/></svg><span>软件版本与 GitHub 更新</span></div>
+            <div id="set-app-ver-line" class="vkd-muted" style="margin-top:2px;">当前版本 v3.1.2 · 官方发布源 github.com/buuok/VideoToolbox</div>
+          </div>
+          <div class="vkd-setting-row" style="gap:6px;">
+            <button id="set-app-update-check" class="vkd-btn vkd-btn-secondary vkd-btn-sm">检查更新</button>
+            <button id="set-app-open-github" class="vkd-btn vkd-btn-ghost vkd-btn-sm">发布页</button>
+          </div>
+        </div>
+        <div id="set-app-update-result" class="vkd-diag-box" style="margin-top:8px;display:none;"></div>
+      </section>
+
+      <!-- 6. 桌面快捷方式（便携版防找不到） -->
+      <section class="vkd-setting-card">
+        <div class="vkd-setting-row" style="justify-content:space-between;">
+          <div>
+            <div class="vkd-setting-title"><svg class="vkd-ic vkd-ic-blue"><use href="#ic-monitor"/></svg><span>桌面快捷方式</span></div>
+            <div class="vkd-muted" style="margin-top:2px;">把「视频工具箱」放到桌面方便下次直接打开（不写注册表，随时可删）。</div>
+          </div>
+          <button id="set-create-shortcut" class="vkd-btn vkd-btn-secondary vkd-btn-sm">创建到桌面</button>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- 播放列表勾选弹窗 -->
+  <div id="dl-playlist-backdrop" class="vkd-modal-backdrop" style="display:none;">
+    <div class="vkd-modal" role="dialog" aria-modal="true" aria-labelledby="pl-modal-title">
+      <div class="vkd-modal-header">
+        <div>
+          <h3 id="pl-modal-title">📋 选择播放列表视频</h3>
+          <div id="pl-modal-sub" class="vkd-muted">勾选需要下载的视频，支持按关键词筛选或输入序号区间</div>
+        </div>
+        <div class="vkd-setting-row">
+          <button id="pl-btn-subscribe" class="vkd-btn vkd-btn-secondary vkd-btn-sm" data-pro-only="1" style="display:none;" title="将此频道或播放列表加入「📌 频道追更」，以后一键查新只下新视频">⭐ 收藏追更</button>
+          <button id="pl-btn-single-only" class="vkd-btn vkd-btn-primary vkd-btn-sm" style="display:none;" title="忽略合集参数，只解析并下载链接指向的当前单条视频">🎬 仅下载当前这一条</button>
+          <button id="pl-btn-close" class="vkd-icon-btn" title="关闭">✕</button>
+        </div>
+      </div>
+      <div class="vkd-modal-toolbar">
+        <input type="text" id="pl-search" class="vkd-input" placeholder="搜索视频标题…">
+        <label class="vkd-check-label" title="一键过滤 60 秒以内的 YouTube Shorts 短视频">
+          <input type="checkbox" id="pl-hide-shorts">
+          <span>🚫 隐藏 Shorts</span>
+        </label>
+        <label class="vkd-check-label" title="为本列表自动建立同名子文件夹，不把下载目录搞乱">
+          <input type="checkbox" id="pl-use-subfolder" checked>
+          <span>📁 建子文件夹</span>
+        </label>
+        <label class="vkd-inline-label">
+          <span>区间</span>
+          <input type="number" id="pl-range-from" class="vkd-input" min="1" value="1" style="width:58px;flex:none;">
+          <span>~</span>
+          <input type="number" id="pl-range-to" class="vkd-input" min="1" value="20" style="width:58px;flex:none;">
+        </label>
+        <button id="pl-apply-range" class="vkd-btn vkd-btn-xs">选此区间</button>
+        <button id="pl-select-all" class="vkd-btn vkd-btn-xs">全选</button>
+        <button id="pl-invert" class="vkd-btn vkd-btn-xs">反选</button>
+      </div>
+      <div id="pl-list" class="vkd-pl-list"></div>
+      <div class="vkd-modal-footer">
+        <span id="pl-selected-count" class="vkd-muted">已选 0 个</span>
+        <div class="vkd-setting-row">
+          <button id="pl-btn-queue" class="vkd-btn vkd-btn-secondary vkd-btn-sm">📥 加入队列</button>
+          <button id="pl-btn-download" class="vkd-btn vkd-btn-primary vkd-btn-sm">⚡ 立即下载选中</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 章节勾选与拆分弹窗 -->
+  <div id="dl-chapters-backdrop" class="vkd-modal-backdrop" style="display:none;">
+    <div class="vkd-modal" role="dialog" aria-modal="true" aria-labelledby="ch-modal-title">
+      <div class="vkd-modal-header">
+        <div>
+          <h3 id="ch-modal-title">📑 选择视频章节</h3>
+          <div id="ch-modal-sub" class="vkd-muted">勾选需要单独下载的章节，或一键把整片按官方章节拆成独立文件</div>
+        </div>
+        <button id="ch-btn-close" class="vkd-icon-btn" title="关闭">✕</button>
+      </div>
+      <div class="vkd-modal-toolbar">
+        <input type="text" id="ch-search" class="vkd-input" placeholder="搜索章节标题…">
+        <button id="ch-select-all" class="vkd-btn vkd-btn-xs">全选</button>
+        <button id="ch-invert" class="vkd-btn vkd-btn-xs">反选</button>
+      </div>
+      <div id="ch-list" class="vkd-pl-list"></div>
+      <div class="vkd-modal-footer">
+        <span id="ch-selected-count" class="vkd-muted">已选 0 章</span>
+        <div class="vkd-setting-row">
+          <button id="ch-btn-split-all" class="vkd-btn vkd-btn-secondary vkd-btn-sm" title="一次下载整片并自动按全部官方章节切分成独立文件放入子目录">📑 整片按章节拆分</button>
+          <button id="ch-btn-download-picked" class="vkd-btn vkd-btn-primary vkd-btn-sm">✂️ 仅下载勾选章节</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全窗口万能拖拽浮层 -->
+  <div id="vkd-global-drop-overlay" class="vkd-global-drop-overlay" style="display:none;">
+    <div class="vkd-global-drop-box">
+      <div class="vkd-global-drop-icon">📥</div>
+      <div class="vkd-global-drop-title">松开鼠标即可处理</div>
+      <div class="vkd-global-drop-sub">本地视频 / 整个文件夹 → 智能压缩 · 网页链接 / TXT 清单 → 自动解析下载</div>
+    </div>
+  </div>
+
+  <!-- Toast 提示容器 -->
+  <div id="dl-toast-container" class="vkd-toast-container"></div>
+
+  <script src="./downloader.js"></script>
+  <script src="./downloader-tools.js"></script>
+</body>
+</html>
