@@ -1,0 +1,382 @@
+'use strict';
+/**
+ * 公开视频免登录辅助解析器（纯本地、零第三方依赖、零云端上传）：
+ * 1) Instagram 公开 /embed/captioned/ 官方嵌入式页面解析（未登录 IG 时兜底提取公开 Reels/帖子高清 MP4）
+ * 2) Facebook 手机分享短链（/share/r/...、/share/v/...、fb.watch/...）轻量 302 展开为规范视频链接
+ * 3) 纯 Node.js 原生 HTTPS 连通性探测（无 curl.exe 精简 Win11 兜底）
+ */
+const http = require('http');
+const https = require('https');
+const tls = require('tls');
+
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function decodeEscapedUrl(raw) {
+    if (!raw) return '';
+    return String(raw)
+        .replace(/\\u0026/gi, '&')
+        .replace(/\\u002F/gi, '/')
+        .replace(/\\u003D/gi, '=')
+        .replace(/\\\//g, '/')
+        .replace(/&amp;/gi, '&')
+        .replace(/&#x26;/gi, '&')
+        .trim();
+}
+
+function decodeHtmlText(raw) {
+    return String(raw || '')
+        .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+        .replace(/\\n/g, ' ')
+        .replace(/\\"/g, '"')
+        .replace(/&amp;/gi, '&')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/gi, "'")
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function extractInstagramShortcode(rawUrl) {
+    try {
+        const u = new URL(String(rawUrl || '').trim());
+        if (!/(^|\.)(instagram\.com|instagr\.am)$/i.test(u.hostname)) return null;
+        const m = u.pathname.match(/^\/(reel|reels|p|tv)\/([A-Za-z0-9_-]{5,32})(?:\/|$)/i);
+        if (!m) return null;
+        const kind = m[1].toLowerCase() === 'reels' ? 'reel' : m[1].toLowerCase();
+        return { kind, shortcode: m[2] };
+    } catch {
+        return null;
+    }
+}
+
+function isInstagramShareUrl(rawUrl) {
+    try {
+        const u = new URL(String(rawUrl || '').trim());
+        return /(^|\.)(instagram\.com|instagr\.am)$/i.test(u.hostname) && /^\/share\//i.test(u.pathname);
+    } catch {
+        return false;
+    }
+}
+
+function isFacebookShareUrl(rawUrl) {
+    try {
+        const u = new URL(String(rawUrl || '').trim());
+        const h = u.hostname.toLowerCase();
+        if (/(^|\.)fb\.watch$/i.test(h)) return true;
+        return /(^|\.)(facebook\.com|fb\.com)$/i.test(h) && /^\/share\/[rvp]\//i.test(u.pathname);
+    } catch {
+        return false;
+    }
+}
+
+const ALLOWED_IG_HOSTS = ['instagram.com', 'instagr.am', 'cdninstagram.com', 'fbcdn.net'];
+const ALLOWED_FB_HOSTS = ['facebook.com', 'fb.com', 'fb.watch', 'fbcdn.net', 'messenger.com'];
+
+function isPrivateOrLoopbackHost(hostname) {
+    const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+    if (!h || h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return true;
+    if (h === '::1' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:')) return true;
+    const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+    if (!m) return false;
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254)
+        || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+        || (a === 100 && b >= 64 && b <= 127);
+}
+
+function isAllowedRedirectTarget(rawUrl, allowedDomains) {
+    try {
+        const u = new URL(String(rawUrl || '').trim());
+        if (u.protocol !== 'https:') return false;
+        const h = u.hostname.toLowerCase();
+        if (isPrivateOrLoopbackHost(h)) return false;
+        return allowedDomains.some(d => h === d || h.endsWith('.' + d));
+    } catch {
+        return false;
+    }
+}
+
+/** 轻量单次 HTTP/HTTPS 请求（不自动跟随重定向；可选走 HTTP 或 SOCKS5 代理） */
+async function requestOnce(targetUrl, { method = 'GET', headers = {}, proxy = '', timeoutMs = 12000 } = {}) {
+    let bridge = null;
+    let httpProxy = '';
+    let proxyAuthHeader = '';
+    if (proxy) {
+        if (/^https?:\/\//i.test(proxy)) {
+            httpProxy = proxy;
+        } else if (/^socks5h?:\/\//i.test(proxy)) {
+            bridge = await require('./socksHttpBridge').createSocksHttpBridge(proxy, { requireAuth: true });
+            httpProxy = bridge.httpProxyUrl;
+            proxyAuthHeader = bridge.proxyAuthHeader || '';
+        }
+    }
+
+    try {
+        const target = new URL(targetUrl);
+        const isHttps = target.protocol === 'https:';
+        const reqHeaders = {
+            'User-Agent': BROWSER_UA,
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Accept-Encoding': 'identity',
+            ...headers,
+        };
+
+        if (!httpProxy) {
+            return await new Promise((resolve, reject) => {
+                const mod = isHttps ? https : http;
+                const req = mod.request(target, { method, headers: reqHeaders, timeout: timeoutMs }, res => {
+                    const chunks = [];
+                    let total = 0;
+                    res.on('data', c => {
+                        total += c.length;
+                        if (total <= 4 * 1024 * 1024) chunks.push(c);
+                    });
+                    res.on('end', () => resolve({
+                        status: res.statusCode || 0,
+                        headers: res.headers || {},
+                        body: Buffer.concat(chunks).toString('utf8'),
+                    }));
+                });
+                req.on('timeout', () => { req.destroy(new Error('请求超时')); });
+                req.on('error', reject);
+                req.end();
+            });
+        }
+
+        // 通过 HTTP 代理发起请求（HTTPS 走 CONNECT 隧道）
+        const pUrl = new URL(httpProxy);
+        const pPort = parseInt(pUrl.port, 10) || 80;
+        if (!isHttps) {
+            return await new Promise((resolve, reject) => {
+                const req = http.request({
+                    host: pUrl.hostname,
+                    port: pPort,
+                    method,
+                    path: target.href,
+                    headers: {
+                        ...reqHeaders,
+                        Host: target.host,
+                        ...(proxyAuthHeader ? { 'Proxy-Authorization': proxyAuthHeader } : {}),
+                    },
+                    timeout: timeoutMs,
+                }, res => {
+                    const chunks = [];
+                    let total = 0;
+                    res.on('data', c => {
+                        total += c.length;
+                        if (total <= 4 * 1024 * 1024) chunks.push(c);
+                    });
+                    res.on('end', () => resolve({
+                        status: res.statusCode || 0,
+                        headers: res.headers || {},
+                        body: Buffer.concat(chunks).toString('utf8'),
+                    }));
+                });
+                req.on('timeout', () => req.destroy(new Error('代理请求超时')));
+                req.on('error', reject);
+                req.end();
+            });
+        }
+
+        // HTTPS via HTTP CONNECT tunnel
+        const targetPort = parseInt(target.port, 10) || 443;
+        return await new Promise((resolve, reject) => {
+            const connectReq = http.request({
+                host: pUrl.hostname,
+                port: pPort,
+                method: 'CONNECT',
+                path: `${target.hostname}:${targetPort}`,
+                headers: {
+                    Host: `${target.hostname}:${targetPort}`,
+                    ...(proxyAuthHeader ? { 'Proxy-Authorization': proxyAuthHeader } : {}),
+                },
+                timeout: timeoutMs,
+            });
+            connectReq.on('timeout', () => connectReq.destroy(new Error('代理隧道超时')));
+            connectReq.on('error', reject);
+            connectReq.on('connect', (res, socket) => {
+                if (res.statusCode !== 200) {
+                    socket.destroy();
+                    return reject(new Error(`代理隧道建立失败 (${res.statusCode})`));
+                }
+                const tlsSock = tls.connect({ socket, servername: target.hostname });
+                const req = https.request({
+                    hostname: target.hostname,
+                    port: targetPort,
+                    path: `${target.pathname || '/'}${target.search || ''}`,
+                    method,
+                    headers: reqHeaders,
+                    createConnection: () => tlsSock,
+                    timeout: timeoutMs,
+                }, finalRes => {
+                    const chunks = [];
+                    let total = 0;
+                    finalRes.on('data', c => {
+                        total += c.length;
+                        if (total <= 4 * 1024 * 1024) chunks.push(c);
+                    });
+                    finalRes.on('end', () => resolve({
+                        status: finalRes.statusCode || 0,
+                        headers: finalRes.headers || {},
+                        body: Buffer.concat(chunks).toString('utf8'),
+                    }));
+                });
+                req.on('timeout', () => req.destroy(new Error('HTTPS 请求超时')));
+                req.on('error', reject);
+                req.end();
+            });
+            connectReq.end();
+        });
+    } finally {
+        if (bridge) {
+            try { await bridge.close(); } catch { }
+        }
+    }
+}
+
+/** 从 Instagram 官方公开 /embed/captioned/ HTML 中提取视频直链、封面、作者和标题 */
+function parseInstagramEmbedHtml(html, shortcode, sourceUrl = '') {
+    const text = String(html || '');
+    if (!text) return null;
+
+    let videoUrl = '';
+    let thumbnail = '';
+    let uploader = '';
+    let title = '';
+    let duration = 0;
+
+    // 1) JSON 字段 video_url（embed captioned 的 gql_data 或 __additionalDataLoaded）
+    const vidMatch = text.match(/"video_url"\s*:\s*"(https?:\\\/\\\/[^"]+|https?:\/\/[^"]+)"/i);
+    if (vidMatch) videoUrl = decodeEscapedUrl(vidMatch[1]);
+
+    // 2) 回退：HTML <video src="..."> 或 og:video
+    if (!videoUrl) {
+        const tagMatch = text.match(/<video[^>]+src=["'](https?:\/\/[^"']+)["']/i)
+            || text.match(/<meta[^>]+property=["']og:video(?::secure_url)?["'][^>]+content=["'](https?:\/\/[^"']+)["']/i);
+        if (tagMatch) videoUrl = decodeEscapedUrl(tagMatch[1]);
+    }
+    if (!videoUrl || !/^https?:\/\//i.test(videoUrl)) return null;
+
+    // 提取封面图
+    const thumbMatch = text.match(/"display_url"\s*:\s*"(https?:\\\/\\\/[^"]+|https?:\/\/[^"]+)"/i)
+        || text.match(/<img[^>]+class=["'][^"']*EmbeddedMediaImage[^"']*["'][^>]+src=["'](https?:\/\/[^"']+)["']/i)
+        || text.match(/<meta[^>]+property=["']og:image["'][^>]+content=["'](https?:\/\/[^"']+)["']/i);
+    if (thumbMatch) thumbnail = decodeEscapedUrl(thumbMatch[1]);
+
+    // 提取作者用户名
+    const userMatch = text.match(/"username"\s*:\s*"([^"\\]{1,64})"/i)
+        || text.match(/class=["'][^"']*UsernameText[^"']*["'][^>]*>([^<]+)</i);
+    if (userMatch) uploader = decodeHtmlText(userMatch[1]);
+
+    // 提取标题 / 配文
+    const capMatch = text.match(/"edge_media_to_caption"\s*:\s*\{\s*"edges"\s*:\s*\[\s*\{\s*"node"\s*:\s*\{\s*"text"\s*:\s*"((?:\\.|[^"\\]){1,240})/i)
+        || text.match(/class=["'][^"']*Caption["'][^>]*>[\s\S]*?<a[^>]*>[^<]*<\/a>([\s\S]{1,220}?)<div/i)
+        || text.match(/<title>([^<]{1,160})<\/title>/i);
+    if (capMatch) {
+        title = decodeHtmlText(capMatch[1].replace(/<[^>]+>/g, ' ')).slice(0, 120);
+    }
+
+    // 提取视频时长（若有）
+    const durMatch = text.match(/"video_duration"\s*:\s*([0-9]+(?:\.[0-9]+)?)/i);
+    if (durMatch) duration = Math.round(parseFloat(durMatch[1]) || 0);
+
+    return {
+        id: shortcode || 'instagram',
+        title: title || (uploader ? `Instagram @${uploader} [${shortcode}]` : `Instagram Video [${shortcode}]`),
+        uploader,
+        thumbnail,
+        duration,
+        video_url: videoUrl,
+        webpage_url: sourceUrl || `https://www.instagram.com/reel/${shortcode}/`,
+        platform: 'instagram',
+        is_video: true,
+    };
+}
+
+/** 免登录抓取公开 Instagram 视频直链（失败或私密帖返回 null，不抛打断性异常） */
+async function fetchInstagramEmbed(rawUrl, { proxy = '', timeoutMs = 15000 } = {}) {
+    let targetUrl = String(rawUrl || '').trim();
+    try {
+        if (isInstagramShareUrl(targetUrl)) {
+            let cur = targetUrl;
+            for (let hop = 0; hop < 3; hop++) {
+                const res = await requestOnce(cur, { method: 'GET', proxy, timeoutMs: Math.min(timeoutMs, 10000) });
+                const loc = res.headers?.location;
+                if (res.status >= 300 && res.status < 400 && loc) {
+                    const next = new URL(loc, cur).href;
+                    if (!isAllowedRedirectTarget(next, ALLOWED_IG_HOSTS)) break;
+                    cur = next;
+                    if (extractInstagramShortcode(cur)) {
+                        targetUrl = cur;
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        const parsed = extractInstagramShortcode(targetUrl);
+        if (!parsed) return null;
+        const embedUrl = `https://www.instagram.com/${parsed.kind}/${parsed.shortcode}/embed/captioned/`;
+        const res = await requestOnce(embedUrl, {
+            method: 'GET',
+            proxy,
+            timeoutMs,
+            headers: { Referer: 'https://www.instagram.com/' },
+        });
+        if (res.status < 200 || res.status >= 400 || !res.body) return null;
+        return parseInstagramEmbedHtml(res.body, parsed.shortcode, targetUrl);
+    } catch {
+        return null;
+    }
+}
+
+/** 轻量展开 Facebook 分享短链（/share/r/...、/share/v/...、fb.watch/...）为规范视频链接 */
+async function resolveFacebookShareUrl(rawUrl, { proxy = '', timeoutMs = 9000 } = {}) {
+    const start = String(rawUrl || '').trim();
+    if (!isFacebookShareUrl(start)) return start;
+    try {
+        let cur = start;
+        for (let hop = 0; hop < 4; hop++) {
+            const res = await requestOnce(cur, { method: 'GET', proxy, timeoutMs });
+            const loc = res.headers?.location;
+            if (res.status >= 300 && res.status < 400 && loc) {
+                const next = new URL(loc, cur).href;
+                // 严格限制仅在官方 HTTPS Facebook 域内跳转，防止 3xx SSRF 及跳去 /login
+                if (!isAllowedRedirectTarget(next, ALLOWED_FB_HOSTS)) break;
+                if (/\/login(?:\.php|\/|\?|$)/i.test(next)) break;
+                cur = next;
+                if (/\/(reel|videos|watch)\b/i.test(cur)) return cur;
+                continue;
+            }
+            break;
+        }
+        return cur || start;
+    } catch {
+        return start;
+    }
+}
+
+/** 纯 Node 原生 HTTPS 连通性探测（不依赖系统 curl.exe） */
+async function probeUrlNode(targetUrl, { proxy = '', timeoutMs = 6000 } = {}) {
+    const started = Date.now();
+    try {
+        const res = await requestOnce(targetUrl, { method: 'HEAD', proxy, timeoutMs });
+        const ok = res.status >= 200 && res.status < 500;
+        return { ok, status: res.status, ms: Date.now() - started };
+    } catch (err) {
+        return { ok: false, status: 0, ms: Date.now() - started, error: err?.message || '连接失败' };
+    }
+}
+
+module.exports = {
+    extractInstagramShortcode,
+    isInstagramShareUrl,
+    isFacebookShareUrl,
+    parseInstagramEmbedHtml,
+    fetchInstagramEmbed,
+    resolveFacebookShareUrl,
+    probeUrlNode,
+};

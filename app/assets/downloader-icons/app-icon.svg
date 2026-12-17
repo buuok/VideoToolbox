@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- 主体蓝紫渐变底座（贴合界面主色调 #4F7CFF → #7C3AED） -->
+    <linearGradient id="vt-bg" x1="48" y1="36" x2="464" y2="476" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="48%" stop-color="#4F7CFF"/>
+      <stop offset="100%" stop-color="#7C3AED"/>
+    </linearGradient>
+
+    <!-- 左上角柔和青蓝聚光，增强 Windows 11 Fluent 立体感 -->
+    <radialGradient id="vt-glow-tl" cx="26%" cy="20%" r="64%">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.52"/>
+      <stop offset="55%" stop-color="#3B82F6" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#1E1B4B" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- 右下角深靛蓝环境暗部，提升前景色对比 -->
+    <radialGradient id="vt-shadow-br" cx="84%" cy="86%" r="58%">
+      <stop offset="0%" stop-color="#1E1B4B" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#1E1B4B" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- 玻璃高光描边 -->
+    <linearGradient id="vt-rim" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.58"/>
+      <stop offset="42%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+
+    <!-- 播放三角高光白渐变 -->
+    <linearGradient id="vt-play" x1="150" y1="126" x2="338" y2="334" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E2ECFF"/>
+    </linearGradient>
+
+    <!-- 右下角高速下载徽章：电光青蓝渐变 -->
+    <linearGradient id="vt-dl-badge" x1="296" y1="282" x2="432" y2="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="52%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+
+    <!-- 柔和投影滤镜 -->
+    <filter id="vt-drop-play" x="-18%" y="-18%" width="140%" height="144%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0F172A" flood-opacity="0.34"/>
+    </filter>
+    <filter id="vt-drop-badge" x="-22%" y="-22%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#0B1226" flood-opacity="0.42"/>
+    </filter>
+  </defs>
+
+  <!-- 1. 现代 Win11 Squircle 底座 -->
+  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#vt-bg)"/>
+  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#vt-glow-tl)"/>
+  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#vt-shadow-br)"/>
+
+  <!-- 顶部柔和反光弧（玻璃质感） -->
+  <path d="M140 36 H372 C426 36 472 78 476 132 C412 168 336 186 256 186 C176 186 100 168 36 132 C40 78 86 36 140 36 Z"
+        fill="#FFFFFF" fill-opacity="0.08"/>
+
+  <!-- 玻璃高光外框 -->
+  <rect x="31" y="31" width="450" height="450" rx="109" fill="none" stroke="url(#vt-rim)" stroke-width="5"/>
+
+  <!-- 2. 半透明磨砂媒体背板（增强“视频工具箱”层次） -->
+  <rect x="92" y="102" width="286" height="248" rx="54"
+        fill="#0F172A" fill-opacity="0.18"
+        stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="4"/>
+
+  <!-- 3. 核心符号：光学居中的圆润纯白播放三角 -->
+  <path d="M192 162.8 C192 146.4 209.8 136.2 223.9 144.4 L323.5 202.2 C337.6 210.4 337.6 230.8 323.5 239.0 L223.9 296.8 C209.8 305.0 192 294.8 192 278.4 Z"
+        fill="url(#vt-play)" filter="url(#vt-drop-play)"/>
+
+  <!-- 4. 右下角高速下载徽章（带深色隔离环，清晰不粘连） -->
+  <g filter="url(#vt-drop-badge)">
+    <circle cx="364" cy="356" r="96" fill="#2A266A" fill-opacity="0.72"/>
+    <circle cx="364" cy="356" r="84" fill="url(#vt-dl-badge)" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="4"/>
+    <!-- 锐利高速下载箭头 + 底座托槽 -->
+    <path d="M364 306 V374 M330 344 L364 378 L398 344"
+          fill="none" stroke="#FFFFFF" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M326 402 H402"
+          fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round"/>
+  </g>
+</svg>

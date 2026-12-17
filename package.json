@@ -1,0 +1,21 @@
+{
+  "name": "videotoolbox",
+  "version": "3.1.2",
+  "private": true,
+  "description": "视频工具箱 (VideoToolbox) - 高速多平台视频下载、VMAF 智能压缩与 5 合 1 本地媒体工具箱",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/buuok/VideoToolbox.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test:security": "node tools/test-security.cjs",
+    "test:ytdlp": "node tools/test-ytdlp-network.cjs && node tools/test-ytdlp-long-title.cjs",
+    "test:pro": "node tools/test-downloader-pro.cjs",
+    "test:compress": "node tools/test-video-compressor.cjs",
+    "test:toolkit": "node tools/test-media-toolkit.cjs",
+    "icons": "node tools/generate-downloader-icons.cjs"
+  }
+}

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="vt-tray-bg" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="55%" stop-color="#4F7CFF"/>
+      <stop offset="100%" stop-color="#7C3AED"/>
+    </linearGradient>
+    <linearGradient id="vt-tray-dl" x1="34" y1="32" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+  </defs>
+  <!-- 针对 16px / 24px / 32px 系统托盘专调：更饱满的底座 + 更粗的几何图形，杜绝发虚 -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#vt-tray-bg)" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="2"/>
+  <!-- 醒目大号白播放三角 -->
+  <path d="M19 16.5 C19 13.8 22 12.1 24.4 13.5 L42.5 24.0 C44.9 25.4 44.9 28.8 42.5 30.2 L24.4 40.7 C22 42.1 19 40.4 19 37.7 Z"
+        fill="#FFFFFF"/>
+  <!-- 高对比右下角青蓝下载圆标 -->
+  <circle cx="46" cy="46" r="15.5" fill="#1E1B4B" fill-opacity="0.88"/>
+  <circle cx="46" cy="46" r="13" fill="url(#vt-tray-dl)"/>
+  <path d="M46 38 V51 M40.2 46.2 L46 52 L51.8 46.2"
+        fill="none" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
