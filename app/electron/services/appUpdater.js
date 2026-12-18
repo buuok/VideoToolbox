@@ -10,7 +10,7 @@ const http = require('http');
 const { getEdition } = require('./edition');
 
 const DEFAULT_REPO = 'buuok/VideoToolbox';
-const DEFAULT_VERSION = '3.1.3';
+const DEFAULT_VERSION = '3.1.4';
 
 function normalizeRepo(raw) {
     const val = String(raw || DEFAULT_REPO).trim();

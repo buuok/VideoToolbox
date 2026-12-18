@@ -1037,6 +1037,7 @@
       item.speedBytes = 0;
       item.filepath = res.filepath || item.filepath || '';
       item.filesize = res.filesize || item.filesize || 0;
+      if (res.duration > 0 && !(item.duration > 0)) item.duration = res.duration;
       item.outputDir = res.output_path || state.prefs.outputDir || '';
       item.completedAt = Date.now();
       item.subtitleWarning = res.subtitle_warning || '';

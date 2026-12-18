@@ -100,6 +100,11 @@ async function probeVideo(filePath) {
     const colorPrimaries = String(vStream.color_primaries || '').toLowerCase();
     const colorSpace = String(vStream.color_space || '').toLowerCase();
     const isHdr = ['smpte2084', 'arib-std-b67'].includes(colorTransfer) || colorPrimaries === 'bt2020';
+    const audioBitrate = Number(aStream?.bit_rate) || 0;
+    const formatBitrate = Number(info.format?.bit_rate) || 0;
+    let videoBitrate = Number(vStream.bit_rate) || 0;
+    if (!videoBitrate && formatBitrate) videoBitrate = Math.max(0, formatBitrate - audioBitrate);
+    if (!videoBitrate && duration > 0) videoBitrate = Math.max(0, Math.round((filesize * 8) / duration) - audioBitrate);
     return {
         filepath: filePath,
         filename: path.basename(filePath),
@@ -108,8 +113,9 @@ async function probeVideo(filePath) {
         height,
         fps,
         videoCodec: String(vStream.codec_name || ''),
+        videoBitrate,
         audioCodec: String(aStream?.codec_name || ''),
-        audioBitrate: Number(aStream?.bit_rate) || 0,
+        audioBitrate,
         hasAudio: !!aStream,
         colorTransfer,
         colorPrimaries,
@@ -202,11 +208,59 @@ const QUALITY_VMAF_TARGET = {
     small: 88,
 };
 
-function buildVideoCodecArgs(mode, crf, { gpuEncoder = '', fastSample = false } = {}) {
+// 体积优先：视频码率封顶 = 原片视频码率 × 系数（[原片为 H.264/旧编码, 原片为 HEVC/VP9/AV1 高效编码]）。
+// 实测：VP9 片源不封顶转 H.264 体积会变成原片 1.8~2.3 倍；封顶后保证成品比原片小，简单画面仍由 CRF 决定更小的码率。
+const SIZE_CAP_FACTOR = {
+    compat: [0.7, 0.85],
+    balanced: [0.55, 0.75],
+    extreme: [0.45, 0.65],
+    editing: [0.95, 1.0],
+};
+const EFFICIENT_CODECS = new Set(['hevc', 'h265', 'vp9', 'av1']);
+
+function computeSizeCapKbps(meta, mode, maxHeight = 0) {
+    const factors = SIZE_CAP_FACTOR[mode];
+    const srcBps = Number(meta?.videoBitrate) || 0;
+    if (!factors || srcBps < 50000) return 0;
+    const factor = EFFICIENT_CODECS.has(String(meta.videoCodec || '').toLowerCase()) ? factors[1] : factors[0];
+    let pixelRatio = 1;
+    const shortSide = Math.min(Number(meta.width) || 0, Number(meta.height) || 0);
+    const cap = Number(maxHeight) || 0;
+    if (cap > 0 && shortSide > cap) pixelRatio = Math.max(0.2, (cap / shortSide) ** 2);
+    return Math.max(150, Math.round((srcBps / 1000) * factor * pixelRatio));
+}
+
+function capArgsFor(encoder, capKbps) {
+    if (!(capKbps > 0)) return [];
+    if (/_qsv$|_amf$/.test(encoder)) return [];
+    return ['-maxrate', `${capKbps}k`, '-bufsize', `${capKbps * 2}k`];
+}
+
+/** 按目标平均码率压制（用于“压完仍未变小”时的自动降码率重压） */
+function buildAbrVideoArgs(mode, videoKbps, { gpuEncoder = '' } = {}) {
+    const rate = ['-b:v', `${videoKbps}k`, '-maxrate', `${Math.round(videoKbps * 1.3)}k`, '-bufsize', `${videoKbps * 2}k`];
+    if (gpuEncoder) {
+        const extra = gpuEncoder.startsWith('hevc_') ? ['-tag:v', 'hvc1'] : [];
+        const rc = gpuEncoder.endsWith('_nvenc') ? ['-preset', 'p5', '-rc', 'vbr'] : gpuEncoder.endsWith('_amf') ? ['-rc', 'vbr_peak'] : [];
+        return ['-c:v', gpuEncoder, ...rc, ...rate, '-pix_fmt', 'yuv420p', ...extra];
+    }
+    if (mode === 'extreme') {
+        return ['-c:v', 'libsvtav1', '-preset', '6', '-b:v', `${videoKbps}k`, '-pix_fmt', 'yuv420p10le', '-svtav1-params', 'tune=0:enable-overlays=1'];
+    }
+    if (mode === 'balanced') {
+        return ['-c:v', 'libx265', '-preset', 'medium', ...rate, '-pix_fmt', 'yuv420p10le', '-tag:v', 'hvc1', '-x265-params', 'log-level=error:aq-mode=3'];
+    }
+    if (mode === 'editing') {
+        return ['-c:v', 'libx264', '-preset', 'medium', ...rate, '-pix_fmt', 'yuv420p', '-fps_mode', 'cfr', '-g', '60', '-bf', '2', '-x264-params', 'aq-mode=3'];
+    }
+    return ['-c:v', 'libx264', '-preset', 'medium', ...rate, '-pix_fmt', 'yuv420p', '-x264-params', 'aq-mode=3'];
+}
+
+function buildVideoCodecArgs(mode, crf, { gpuEncoder = '', fastSample = false, capKbps = 0 } = {}) {
     if (gpuEncoder) {
         if (gpuEncoder.endsWith('_nvenc')) {
             const extra = gpuEncoder.startsWith('hevc_') ? ['-tag:v', 'hvc1'] : [];
-            return ['-c:v', gpuEncoder, '-preset', 'p5', '-rc', 'vbr', '-cq', String(crf), '-b:v', '0', '-spatial-aq', '1', '-pix_fmt', 'yuv420p', ...extra];
+            return ['-c:v', gpuEncoder, '-preset', 'p5', '-rc', 'vbr', '-cq', String(crf), '-b:v', '0', ...capArgsFor(gpuEncoder, capKbps), '-spatial-aq', '1', '-pix_fmt', 'yuv420p', ...extra];
         }
         if (gpuEncoder.endsWith('_qsv')) {
             const extra = gpuEncoder.startsWith('hevc_') ? ['-tag:v', 'hvc1'] : [];
@@ -221,6 +275,7 @@ function buildVideoCodecArgs(mode, crf, { gpuEncoder = '', fastSample = false } 
             '-c:v', 'libsvtav1',
             '-preset', fastSample ? '7' : '6',
             '-crf', String(crf),
+            ...capArgsFor('libsvtav1', capKbps),
             '-pix_fmt', 'yuv420p10le',
             '-svtav1-params', 'tune=0:enable-overlays=1',
         ];
@@ -230,6 +285,7 @@ function buildVideoCodecArgs(mode, crf, { gpuEncoder = '', fastSample = false } 
             '-c:v', 'libx265',
             '-preset', fastSample ? 'fast' : 'medium',
             '-crf', String(crf),
+            ...capArgsFor('libx265', capKbps),
             '-pix_fmt', 'yuv420p10le',
             '-tag:v', 'hvc1',
             '-x265-params', 'log-level=error:aq-mode=3',
@@ -240,6 +296,7 @@ function buildVideoCodecArgs(mode, crf, { gpuEncoder = '', fastSample = false } 
             '-c:v', 'libx264',
             '-preset', fastSample ? 'fast' : 'medium',
             '-crf', String(crf),
+            ...capArgsFor('libx264', capKbps),
             '-pix_fmt', 'yuv420p',
             '-fps_mode', 'cfr',
             '-g', '60',
@@ -251,6 +308,7 @@ function buildVideoCodecArgs(mode, crf, { gpuEncoder = '', fastSample = false } 
         '-c:v', 'libx264',
         '-preset', fastSample ? 'fast' : 'medium',
         '-crf', String(crf),
+        ...capArgsFor('libx264', capKbps),
         '-pix_fmt', 'yuv420p',
         '-x264-params', 'aq-mode=3',
     ];
@@ -269,7 +327,7 @@ function buildAudioArgs(meta, mode, forceBitrateK = 0) {
 }
 
 /** 从原视频抽取短代表样片并用 libvmaf 二分搜索最省体积的 CRF（ab-av1 同款思路） */
-async function findOptimalCrfWithVmaf(meta, mode, qualityTier, scaleFilter, { signal, onProgress } = {}) {
+async function findOptimalCrfWithVmaf(meta, mode, qualityTier, scaleFilter, { signal, onProgress, capKbps = 0 } = {}) {
     const ffmpeg = resolveBin('ffmpeg');
     const bounds = MODE_CRF_DEFAULTS[mode] || MODE_CRF_DEFAULTS.compat;
     const targetVmaf = QUALITY_VMAF_TARGET[qualityTier] || 93;
@@ -283,6 +341,7 @@ async function findOptimalCrfWithVmaf(meta, mode, qualityTier, scaleFilter, { si
             : [Math.max(0, meta.duration * 0.2)];
 
         const segFiles = [];
+        let totalSampleSec = 0;
         for (let i = 0; i < starts.length; i++) {
             const segPath = path.join(tmpDir, `seg_${i}.mp4`);
             const vf = scaleFilter ? ['-vf', scaleFilter] : [];
@@ -295,9 +354,12 @@ async function findOptimalCrfWithVmaf(meta, mode, qualityTier, scaleFilter, { si
                 '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '10', '-pix_fmt', 'yuv420p',
                 segPath,
             ], { signal, timeout: 60000 });
-            if (fs.existsSync(segPath)) segFiles.push(segPath);
+            if (fs.existsSync(segPath)) {
+                segFiles.push(segPath);
+                totalSampleSec += segDur;
+            }
         }
-        if (!segFiles.length) return { crf: bounds[qualityTier] || bounds.balanced, vmaf: null };
+        if (!segFiles.length) return { crf: bounds[qualityTier] || bounds.balanced, vmaf: null, estKbps: 0 };
 
         let refSample = segFiles[0];
         if (segFiles.length > 1) {
@@ -315,6 +377,7 @@ async function findOptimalCrfWithVmaf(meta, mode, qualityTier, scaleFilter, { si
         let hi = bounds.max;
         let bestCrf = bounds[qualityTier] || bounds.balanced;
         let bestVmaf = null;
+        const testedKbps = new Map();
         const maxSteps = 4;
 
         for (let step = 1; step <= maxSteps && lo <= hi; step++) {
@@ -329,9 +392,15 @@ async function findOptimalCrfWithVmaf(meta, mode, qualityTier, scaleFilter, { si
                 '-hide_banner', '-loglevel', 'error', '-y',
                 '-i', refSample,
                 '-an',
-                ...buildVideoCodecArgs(mode, mid, { fastSample: true }),
+                ...buildVideoCodecArgs(mode, mid, { fastSample: true, capKbps }),
                 candPath,
             ], { signal, timeout: 120000 });
+
+            const candBytes = fs.existsSync(candPath) ? fs.statSync(candPath).size : 0;
+            const candKbps = totalSampleSec > 0 && candBytes > 0
+                ? Math.round((candBytes * 8) / totalSampleSec / 1000)
+                : 0;
+            if (candKbps > 0) testedKbps.set(mid, candKbps);
 
             const vmafRes = await runBin(ffmpeg, [
                 '-hide_banner',
@@ -351,11 +420,45 @@ async function findOptimalCrfWithVmaf(meta, mode, qualityTier, scaleFilter, { si
                 bestVmaf = Math.round(score * 10) / 10;
                 lo = mid + 1;
             } else {
+                // SVT-AV1 体积封顶早停：当前 CRF 码率已触及封顶且 VMAF 仍低于目标，继续降 CRF 只会更大，直接交由封顶 ABR 单轮压制
+                if (mode === 'extreme' && capKbps > 0 && candKbps >= capKbps * 1.05) {
+                    const est = Math.max(candKbps, testedKbps.get(bestCrf) || 0, Math.round(capKbps * 1.2));
+                    return { crf: bestCrf, vmaf: bestVmaf, estKbps: est };
+                }
                 // 未达标，降低 CRF 提高画质
                 hi = mid - 1;
             }
         }
-        return { crf: bestCrf, vmaf: bestVmaf };
+        return { crf: bestCrf, vmaf: bestVmaf, estKbps: testedKbps.get(bestCrf) || 0 };
+    } finally {
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { }
+    }
+}
+
+/** 从原片抽 3 段样片按给定编码参数快速试压，估算整片视频码率（kbps） */
+async function estimateSampleVideoKbps(meta, videoArgs, scaleFilter, { signal } = {}) {
+    const ffmpeg = resolveBin('ffmpeg');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vkd-est-'));
+    try {
+        const segDur = meta.duration >= 18 ? 3 : Math.max(1, Math.min(4, Math.floor(meta.duration)));
+        const starts = meta.duration >= 20 ? [meta.duration * 0.18, meta.duration * 0.5, meta.duration * 0.8] : [0];
+        let bytes = 0;
+        let secs = 0;
+        for (let i = 0; i < starts.length; i++) {
+            const out = path.join(tmpDir, `est_${i}.mp4`);
+            await runBin(ffmpeg, [
+                '-hide_banner', '-loglevel', 'error', '-y',
+                '-ss', starts[i].toFixed(2), '-t', String(segDur),
+                '-i', meta.filepath, '-an',
+                ...(scaleFilter ? ['-vf', scaleFilter] : []),
+                ...videoArgs,
+                out,
+            ], { signal, timeout: 120000 });
+            if (fs.existsSync(out)) { bytes += fs.statSync(out).size; secs += segDur; }
+        }
+        return secs > 0 ? Math.round((bytes * 8) / secs / 1000) : 0;
+    } catch {
+        return 0;
     } finally {
         try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { }
     }
@@ -453,6 +556,8 @@ async function compressVideo(filePath, options = {}) {
         let chosenCrf = null;
         let vmafScore = null;
         let usedEncoderLabel = '';
+        let capKbps = 0;
+        let abrPrimary = false;
 
         if (mode === 'target_size') {
             const targetMb = Math.max(2, Number(targetSizeMb) || 25);
@@ -531,21 +636,40 @@ async function compressVideo(filePath, options = {}) {
         } else {
             const bounds = MODE_CRF_DEFAULTS[mode] || MODE_CRF_DEFAULTS.compat;
             chosenCrf = bounds[qualityTier] || bounds.balanced;
+            capKbps = computeSizeCapKbps(meta, mode, maxHeight);
 
             // VMAF 智能寻优（CPU 模式下且视频时长 >= 4 秒启用；剪辑母版档保持恒定高画质 CRF）
             let encodeStartPct = 5;
+            let sampleEstKbps = 0;
             if (smartVmaf && !gpuEncoder && mode !== 'editing' && meta.duration >= 4) {
                 const best = await findOptimalCrfWithVmaf(meta, mode, qualityTier, videoFilter, {
                     signal: controller.signal,
                     onProgress: emit,
+                    capKbps,
                 });
                 chosenCrf = best.crf;
                 vmafScore = best.vmaf;
+                sampleEstKbps = best.estKbps || 0;
                 encodeStartPct = 20;
             }
 
             const encName = gpuEncoder || (mode === 'extreme' ? 'SVT-AV1 10-bit' : mode === 'balanced' ? 'H.265 10-bit' : mode === 'editing' ? '剪辑友好 H.264 CFR' : 'H.264');
-            usedEncoderLabel = `${encName} CRF ${chosenCrf}${appliedHdrTonemap ? ' · HDR→SDR' : ''}${vmafScore ? ` · VMAF ${vmafScore}` : ''}`;
+            // SVT-AV1 的 capped CRF 实测守不住上限：优先复用 VMAF 样片码率（未开 VMAF 时再快速试压样片），预计超限直接按封顶码率单轮压制
+            let videoArgs = buildVideoCodecArgs(mode, chosenCrf, { gpuEncoder, capKbps });
+            if (mode === 'extreme' && !gpuEncoder && capKbps > 0 && meta.duration >= 4) {
+                if (!sampleEstKbps) {
+                    emit({ stage: 'analyzing', percent: Math.max(encodeStartPct - 2, 3), message: '正在试压样片预估整片体积…' });
+                    sampleEstKbps = await estimateSampleVideoKbps(meta, buildVideoCodecArgs(mode, chosenCrf, { fastSample: true, capKbps }), videoFilter, { signal: controller.signal });
+                }
+                if (sampleEstKbps > capKbps * 1.15) {
+                    videoArgs = buildAbrVideoArgs(mode, capKbps, { gpuEncoder });
+                    abrPrimary = true;
+                }
+            }
+            usedEncoderLabel = abrPrimary
+                ? `${encName} 体积优先 ${capKbps}k${appliedHdrTonemap ? ' · HDR→SDR' : ''}`
+                : `${encName} CRF ${chosenCrf}${capKbps ? ` · 封顶 ${capKbps}k` : ''}${appliedHdrTonemap ? ' · HDR→SDR' : ''}${vmafScore ? ` · VMAF ${vmafScore}` : ''}`;
+            if (abrPrimary) vmafScore = null;
             emit({ stage: 'compressing', percent: encodeStartPct, message: `开始压制（${usedEncoderLabel}）…` });
 
             await runBin(ffmpeg, [
@@ -553,7 +677,7 @@ async function compressVideo(filePath, options = {}) {
                 '-progress', 'pipe:1', '-nostats',
                 '-i', filePath,
                 ...vfArgs,
-                ...buildVideoCodecArgs(mode, chosenCrf, { gpuEncoder }),
+                ...videoArgs,
                 ...buildAudioArgs(meta, mode),
                 '-movflags', '+faststart',
                 tmpOutput,
@@ -571,6 +695,54 @@ async function compressVideo(filePath, options = {}) {
         }
 
         if (!fs.existsSync(tmpOutput)) throw new Error('未生成输出视频文件');
+
+        // 体积优先兜底：压完仍未明显变小（≥ 原片 97%），或编码器没守住码率封顶（实测 SVT-AV1 capped CRF 会超出约 40%），
+        // 自动按「封顶码率 / 原片平均码率 80%」中更小者降码率重压一次
+        let sizeRetried = false;
+        let outVideoKbps = 0;
+        if (capKbps > 0 && mode !== 'target_size') {
+            try { outVideoKbps = Math.round(((await probeVideo(tmpOutput)).videoBitrate || 0) / 1000); } catch { }
+        }
+        const capBroken = capKbps > 0 && !abrPrimary && outVideoKbps > capKbps * 1.1;
+        if (mode !== 'target_size' && meta.duration > 0.5 && meta.filesize > 0
+            && (capBroken || fs.statSync(tmpOutput).size >= meta.filesize * 0.97)) {
+            const audioArgs = buildAudioArgs(meta, mode);
+            const audioK = !meta.hasAudio ? 0
+                : (audioArgs.includes('copy') ? Math.round((meta.audioBitrate || 128000) / 1000)
+                    : parseInt(String(audioArgs[audioArgs.indexOf('-b:a') + 1] || '128'), 10) || 128);
+            const totalK = (meta.filesize * 8) / meta.duration / 1000;
+            const videoK = Math.max(120, Math.min(capKbps > 0 ? capKbps : Infinity, Math.floor(totalK * 0.8 - audioK)));
+            const retryOutput = `${finalOutput}.vkd_retry.mp4`;
+            emit({ stage: 'compressing', percent: 60, message: `${capBroken ? '码率超出体积上限' : '首次压制未变小'}，正在自动降码率重压（${videoK}k）保证体积更小…` });
+            try {
+                await runBin(ffmpeg, [
+                    '-hide_banner', '-loglevel', 'error', '-y',
+                    '-progress', 'pipe:1', '-nostats',
+                    '-i', filePath,
+                    ...vfArgs,
+                    ...buildAbrVideoArgs(mode, videoK, { gpuEncoder }),
+                    ...audioArgs,
+                    '-movflags', '+faststart',
+                    retryOutput,
+                ], {
+                    signal: controller.signal,
+                    onStdout: chunk => {
+                        const p = parseFfmpegProgress(chunk, meta.duration, { basePct: 60, spanPct: 39, phaseLabel: `降码率重压 (${videoK}k)` });
+                        if (p) emit(p);
+                    },
+                });
+                if (fs.existsSync(retryOutput) && fs.statSync(retryOutput).size < fs.statSync(tmpOutput).size) {
+                    fs.unlinkSync(tmpOutput);
+                    fs.renameSync(retryOutput, tmpOutput);
+                    sizeRetried = true;
+                    vmafScore = null;
+                    usedEncoderLabel = `${usedEncoderLabel.replace(/ · VMAF [\d.]+/, '')} → 降码率重压 ${videoK}k`;
+                }
+            } finally {
+                try { if (fs.existsSync(retryOutput)) fs.unlinkSync(retryOutput); } catch { }
+            }
+        }
+
         fs.renameSync(tmpOutput, finalOutput);
         tmpOutput = '';
 
@@ -601,6 +773,8 @@ async function compressVideo(filePath, options = {}) {
             vmaf_score: vmafScore,
             encoder: usedEncoderLabel,
             hdr_tonemapped: appliedHdrTonemap,
+            size_cap_kbps: capKbps,
+            size_retried: sizeRetried,
             warning: largerWarning,
         };
     } finally {
@@ -661,10 +835,11 @@ async function previewCompressSample(filePath, options = {}) {
     } else {
         const bounds = MODE_CRF_DEFAULTS[mode] || MODE_CRF_DEFAULTS.compat;
         const crf = bounds[qualityTier] || bounds.balanced;
-        vArgs = buildVideoCodecArgs(mode, crf, { gpuEncoder, fastSample: true });
+        const capKbps = computeSizeCapKbps(meta, mode, maxHeight);
+        vArgs = buildVideoCodecArgs(mode, crf, { gpuEncoder, fastSample: true, capKbps });
         aArgs = buildAudioArgs(meta, mode);
         const baseName = gpuEncoder || (mode === 'extreme' ? 'SVT-AV1 10-bit' : mode === 'balanced' ? 'H.265 10-bit' : mode === 'editing' ? '剪辑友好 H.264 CFR' : 'H.264');
-        encLabel = `${baseName} CRF ${crf}${appliedHdrTonemap ? ' · HDR→SDR' : ''}`;
+        encLabel = `${baseName} CRF ${crf}${capKbps ? ` · 封顶 ${capKbps}k` : ''}${appliedHdrTonemap ? ' · HDR→SDR' : ''}`;
     }
 
     await runBin(ffmpeg, [
@@ -706,6 +881,7 @@ module.exports = {
     detectGpuEncoders,
     buildScaleFilter,
     buildVideoFilterChain,
+    computeSizeCapKbps,
     compressVideo,
     previewCompressSample,
     cancelCompression,

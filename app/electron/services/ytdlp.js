@@ -1516,6 +1516,21 @@ function namingOutputArgs(outputDir, naming = 'title_id', { autoUploaderDir = fa
     return titleOutputArgs(outputDir);
 }
 
+/** 读取已下载文件的真实时长（用于 Instagram 等解析阶段不返回时长的站点） */
+function probeMediaDuration(filepath) {
+    try {
+        const ffmpegDir = resolveFfmpegLocation();
+        if (!ffmpegDir) return 0;
+        const ffprobeExe = path.join(ffmpegDir, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
+        if (!fs.existsSync(ffprobeExe)) return 0;
+        const r = require('child_process').spawnSync(ffprobeExe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', filepath], { encoding: 'utf8', timeout: 8000, windowsHide: true });
+        const sec = parseFloat(String(r.stdout || '').trim());
+        return Number.isFinite(sec) && sec > 0 ? Math.round(sec * 10) / 10 : 0;
+    } catch {
+        return 0;
+    }
+}
+
 /** 强兼容模式后检：仅当实际下载的 MP4 视频/音轨非 H.264/AAC（如 4K VP9/AV1/Opus）时自动转成 100% 通用 H.264+AAC MP4 */
 function ensureCompatibleMp4(filepath, emit) {
     return new Promise(resolve => {
@@ -1527,7 +1542,7 @@ function ensureCompatibleMp4(filepath, emit) {
         if (!fs.existsSync(ffprobeExe) || !fs.existsSync(ffmpegExe)) return resolve({ converted: false, filepath });
 
         const probe = spawn(ffprobeExe, [
-            '-v', 'error', '-show_entries', 'stream=codec_type,codec_name,pix_fmt',
+            '-v', 'error', '-show_entries', 'stream=codec_type,codec_name,pix_fmt,bit_rate:format=duration,bit_rate',
             '-of', 'json', filepath,
         ], { windowsHide: true, timeout: 15000 });
         let out = '';
@@ -1536,23 +1551,38 @@ function ensureCompatibleMp4(filepath, emit) {
         probe.on('close', code => {
             if (code !== 0) return resolve({ converted: false, filepath });
             let streams = [];
-            try { streams = JSON.parse(out).streams || []; } catch { return resolve({ converted: false, filepath }); }
-            const v = streams.find(s => s.codec_type === 'video');
+            let format = {};
+            try { const parsed = JSON.parse(out); streams = parsed.streams || []; format = parsed.format || {}; } catch { return resolve({ converted: false, filepath }); }
+            const v = streams.find(s => s.codec_type === 'video' && s.codec_name !== 'mjpeg' && s.codec_name !== 'png');
             const a = streams.find(s => s.codec_type === 'audio');
             const vOk = !v || (v.codec_name === 'h264' && (!v.pix_fmt || /yuv420p/i.test(v.pix_fmt)));
             const aOk = !a || a.codec_name === 'aac';
             if (vOk && aOk) return resolve({ converted: false, filepath });
 
+            // 体积优先：H.264 码率封顶为原片视频码率的 85%（实测 VP9→H.264 不封顶会变成原片 1.8~2.3 倍）
+            const srcSize = (() => { try { return fs.statSync(filepath).size; } catch { return 0; } })();
+            const dur = Number(format.duration) || 0;
+            const audioBps = Number(a?.bit_rate) || 0;
+            let videoBps = Number(v?.bit_rate) || 0;
+            if (!videoBps && Number(format.bit_rate) > 0) videoBps = Math.max(0, Number(format.bit_rate) - audioBps);
+            if (!videoBps && dur > 0 && srcSize > 0) videoBps = Math.max(0, Math.round((srcSize * 8) / dur) - audioBps);
+            const capK = videoBps > 50000 ? Math.max(300, Math.round((videoBps / 1000) * 0.85)) : 0;
+
             const tmpOut = filepath.replace(/\.mp4$/i, '.__compat__.mp4');
             if (typeof emit === 'function') {
-                emit({ stage: 'postprocessing', percent: 97, message: '检测到非通用编码（如 AV1/VP9/Opus），正转为手机/微信 100% 兼容 H.264+AAC…' });
+                emit({ stage: 'postprocessing', percent: 97, message: '检测到非通用编码（如 AV1/VP9/Opus），正转为手机/微信 100% 兼容 H.264+AAC（体积不超过原视频）…' });
             }
             const args = [
                 '-y', '-i', filepath,
                 '-c:v', vOk ? 'copy' : 'libx264',
-                ...(vOk ? [] : ['-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p']),
+                ...(vOk ? [] : [
+                    '-preset', 'medium', '-crf', '23',
+                    ...(capK ? ['-maxrate', `${capK}k`, '-bufsize', `${capK * 2}k`] : []),
+                    '-pix_fmt', 'yuv420p', '-profile:v', 'high',
+                ]),
                 '-c:a', aOk ? 'copy' : 'aac',
-                ...(aOk ? [] : ['-b:a', '192k', '-ar', '48000']),
+                ...(aOk ? [] : ['-b:a', '128k', '-ar', '48000']),
+                '-c:s', 'copy',
                 '-movflags', '+faststart',
                 tmpOut,
             ];
@@ -2149,8 +2179,10 @@ async function downloadTask(url, options = {}) {
         }
 
         let filesize = 0;
+        let mediaDuration = 0;
         if (detectedFile && fs.existsSync(detectedFile)) {
             try { filesize = fs.statSync(detectedFile).size; } catch { }
+            mediaDuration = probeMediaDuration(detectedFile);
         }
         const finalMsg = archiveSkipped
             ? '已跳过（去重归档已记录）'
@@ -2163,6 +2195,7 @@ async function downloadTask(url, options = {}) {
             output_path: effectiveOutputDir,
             filepath: detectedFile,
             filesize,
+            duration: mediaDuration,
             already: lastStage === 'already' || archiveSkipped,
             archive_skipped: archiveSkipped,
             subtitle_skipped: subtitleSkipped,

@@ -154,7 +154,49 @@ const compressor = require(path.join(repoRoot, 'app', 'electron', 'services', 'v
         assert(preview.est_full_size > 0 && preview.est_full_size < meta.filesize, '预估整片体积应合理小于高码率原片');
         try { fs.unlinkSync(preview.sample_path); } catch { }
 
-        console.log(`test-video-compressor: ok (H264+VMAF ${r1.vmaf_score} 省 ${r1.saved_percent}%, AV1 省 ${r2.saved_percent}%, 2-Pass ${(r3.output_size / 1024).toFixed(0)}KB, Editing CFR ${(r4.output_size / 1024).toFixed(0)}KB, HDR->SDR ok, 8s-preview est ${(preview.est_full_size / 1024).toFixed(0)}KB)`);
+        // 9) 体积优先：高效编码（AV1）低码率片源转 H.264 万能兼容，成品也必须比原片小（码率封顶）
+        const av1Src = path.join(tmpDir, 'av1_src.mp4');
+        const genAv1 = cp.spawnSync(process.env.FFMPEG_PATH, [
+            '-hide_banner', '-loglevel', 'error', '-y',
+            '-f', 'lavfi', '-i', 'testsrc2=size=640x360:duration=5:rate=24',
+            '-f', 'lavfi', '-i', 'sine=frequency=440:duration=5',
+            '-c:v', 'libsvtav1', '-preset', '10', '-b:v', '250k', '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac', '-b:a', '96k',
+            av1Src,
+        ], { windowsHide: true, encoding: 'utf8' });
+        assert.strictEqual(genAv1.status, 0, genAv1.stderr);
+        const r6 = await compressor.compressVideo(av1Src, {
+            mode: 'compat',
+            qualityTier: 'high',
+            smartVmaf: false,
+            outputDir: tmpDir,
+            jobId: 'cmp-av1-to-h264-size-first',
+        });
+        assert(r6.size_cap_kbps > 0, '应根据原片码率设置封顶');
+        assert(r6.output_size < r6.input_size, `高效编码片源转 H.264 不能变大: ${r6.input_size} -> ${r6.output_size}`);
+        assert.strictEqual((await compressor.probeVideo(r6.output_path)).videoCodec, 'h264');
+
+        // 10) 已高度压缩的 H.264 片源用「剪辑友好」高画质档，也不能比原片大
+        const lowSrc = path.join(tmpDir, 'low_h264.mp4');
+        const genLow = cp.spawnSync(process.env.FFMPEG_PATH, [
+            '-hide_banner', '-loglevel', 'error', '-y',
+            '-f', 'lavfi', '-i', 'testsrc2=size=640x360:duration=5:rate=24',
+            '-c:v', 'libx264', '-preset', 'veryslow', '-crf', '34', '-pix_fmt', 'yuv420p',
+            lowSrc,
+        ], { windowsHide: true, encoding: 'utf8' });
+        assert.strictEqual(genLow.status, 0, genLow.stderr);
+        const r7 = await compressor.compressVideo(lowSrc, {
+            mode: 'editing',
+            qualityTier: 'high',
+            smartVmaf: false,
+            outputDir: tmpDir,
+            jobId: 'cmp-low-h264-editing',
+        });
+        assert(r7.output_size < r7.input_size, `已压缩片源不能越压越大: ${r7.input_size} -> ${r7.output_size}`);
+        assert.strictEqual(compressor.computeSizeCapKbps({ videoBitrate: 3000000, videoCodec: 'vp9', width: 1080, height: 1920 }, 'compat'), 2550);
+        assert.strictEqual(compressor.computeSizeCapKbps({ videoBitrate: 3000000, videoCodec: 'h264', width: 1080, height: 1920 }, 'compat', 720), Math.round(3000 * 0.7 * (720 / 1080) ** 2));
+
+        console.log(`test-video-compressor: ok (H264+VMAF ${r1.vmaf_score} 省 ${r1.saved_percent}%, AV1 省 ${r2.saved_percent}%, 2-Pass ${(r3.output_size / 1024).toFixed(0)}KB, Editing CFR ${(r4.output_size / 1024).toFixed(0)}KB, HDR->SDR ok, 8s-preview est ${(preview.est_full_size / 1024).toFixed(0)}KB, AV1->H.264 ${(r6.input_size / 1024).toFixed(0)}->${(r6.output_size / 1024).toFixed(0)}KB, 低码率剪辑档 ${(r7.input_size / 1024).toFixed(0)}->${(r7.output_size / 1024).toFixed(0)}KB${r7.size_retried ? ' (自动降码率重压)' : ''})`);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
