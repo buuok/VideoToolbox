@@ -2728,6 +2728,7 @@ module.exports = {
     cleanDownloadTempFiles,
     srtToPlainText,
     buildFormatSelector,
+    videoFormatArgs,
     buildSponsorBlockArgs,
     extractSingleVideoUrl,
     normalizeAnalyzeUrl,

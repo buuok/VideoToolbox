@@ -26,7 +26,7 @@ function getEdition({ refresh = false } = {}) {
     if (_cached && !refresh) return _cached;
     const fromFile = readEditionFile();
     const envMode = String(process.env.VIDEOKIT_EDITION || '').trim().toLowerCase();
-    const mode = envMode || String(fromFile?.mode || 'full').trim().toLowerCase();
+    const mode = envMode || String(fromFile?.mode || 'downloader').trim().toLowerCase();
     const isDownloader = mode === 'downloader';
     _cached = {
         mode: isDownloader ? 'downloader' : 'full',

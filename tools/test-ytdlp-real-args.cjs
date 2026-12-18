@@ -158,6 +158,38 @@ const combos = [
             checked.push({ name: combo.name, ok: !fatal && semanticOk });
         }
     }
+    // 其余会拼 yt-dlp 参数的入口：解析链接 / 保存封面 / 旧版单条与批量下载
+    const infoLine = fs.readFileSync(infoJson, 'utf8');
+    const extraRuns = [
+        ['解析链接', () => ytdlp.analyzeVideo(YT, { maxEntries: 50, forceIpv4: true, referer: 'https://example.com/' }), infoLine],
+        ['保存封面', () => ytdlp.saveThumbnail(YT, { outputDir: tmpDir })],
+        ['旧版单条下载', () => ytdlp.downloadVideo(YT, { outputDir: tmpDir, quality: '720p', downloadSubtitle: true })],
+        ['批量下载·音频', () => ytdlp.downloadBatch([{ url: YT }], { outputDir: tmpDir, audioOnly: true, ext: 'mp3' })],
+        ['批量下载·视频字幕', () => ytdlp.downloadBatch([{ url: YT }], { outputDir: tmpDir, quality: '1080p', subtitles: true })],
+        ['批量链接顺序下载', () => ytdlp.downloadBatchSequential([YT], { outputDir: tmpDir, quality: '720p', outputTemplate: '%(title)s.%(ext)s' })],
+    ];
+    for (const [name, run, stdout] of extraRuns) {
+        const before = calls.length;
+        script = [{ code: 0, stdout: stdout ? stdout + '\n' : '' }];
+        try { await run(); } catch { /* 仅需截获参数 */ }
+        const got = calls.slice(before).filter(c => Array.isArray(c.args) && c.args.includes('--'));
+        assert(got.length > 0, `未截获到参数：${name}`);
+        for (const call of got) {
+            const sep = call.args.indexOf('--');
+            const base = call.args.slice(0, sep).filter(a => a !== '--no-simulate');
+            const realArgs = [...base, '--simulate', '--no-cache-dir', '--load-info-json', infoJson];
+            let res = realSpawnSync(ytdlpExe, realArgs, { encoding: 'utf8', timeout: 180000, windowsHide: true });
+            if (res.status === null) res = realSpawnSync(ytdlpExe, realArgs, { encoding: 'utf8', timeout: 180000, windowsHide: true });
+            const stderr = String(res.stderr || '');
+            const fatal = res.status !== 0 || /SyntaxError|Invalid filter|Invalid format|error: /i.test(stderr);
+            if (fatal) {
+                console.error(`\n[FAIL] ${name}\n  exit=${res.status}\n  args=${JSON.stringify(base)}\n  stderr=${stderr.slice(-1200)}`);
+                process.exitCode = 1;
+            }
+            checked.push({ name, ok: !fatal });
+        }
+    }
+
     fs.rmSync(tmpDir, { recursive: true, force: true });
     const failed = checked.filter(c => !c.ok);
     console.log(`test-ytdlp-real-args: ${failed.length ? 'FAIL' : 'ok'} (${checked.length - failed.length}/${checked.length} 组参数经真实 yt-dlp 解析通过)`);

@@ -15,6 +15,7 @@
     "test:ytdlp": "node tools/test-ytdlp-network.cjs && node tools/test-ytdlp-long-title.cjs",
     "test:pro": "node tools/test-downloader-pro.cjs",
     "test:real-args": "node tools/test-ytdlp-real-args.cjs",
+    "test:live": "node tools/test-live-download.cjs",
     "test:compress": "node tools/test-video-compressor.cjs",
     "test:toolkit": "node tools/test-media-toolkit.cjs",
     "icons": "node tools/generate-downloader-icons.cjs"

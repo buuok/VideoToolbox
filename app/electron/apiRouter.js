@@ -6,6 +6,7 @@
 const { ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { assertTrustedRenderer } = require('./services/trustedRenderer');
 const settingsService = require('./services/settings');
 const ytdlpService = require('./services/ytdlp');
