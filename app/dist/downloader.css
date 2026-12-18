@@ -1859,3 +1859,53 @@ body.mode-simple [data-pro-only="1"] {
   position: absolute; top: 0; bottom: 0; width: 2px; background: #facc15; pointer-events: none; z-index: 6;
   box-shadow: 0 0 6px rgba(250, 204, 21, 0.9);
 }
+
+/* ==================== 内置小白使用教程中心弹窗 ==================== */
+.vkd-guide-modal { width: min(920px, 92vw); max-height: 84vh; display: flex; flex-direction: column; }
+.vkd-guide-layout { display: grid; grid-template-columns: 205px 1fr; min-height: 460px; max-height: calc(84vh - 76px); overflow: hidden; }
+.vkd-guide-sidebar {
+  border-right: 1px solid var(--border); padding: 10px 8px; display: flex; flex-direction: column; gap: 4px;
+  background: rgba(11, 15, 25, 0.5); overflow-y: auto;
+}
+.vkd-guide-nav-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 9px 11px; border-radius: 8px; border: 1px solid transparent; background: transparent;
+  color: var(--text-secondary); cursor: pointer; font-size: 12.5px; font-weight: 600;
+}
+.vkd-guide-nav-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+.vkd-guide-nav-item.active { background: var(--accent-soft); border-color: rgba(79, 124, 255, 0.5); color: #93c5fd; }
+.vkd-guide-content { padding: 16px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.vkd-guide-hero-title { font-size: 17px; font-weight: 800; color: var(--text-primary); margin-bottom: 4px; }
+.vkd-guide-recommend {
+  background: rgba(34, 197, 94, 0.11); border: 1px solid rgba(34, 197, 94, 0.35);
+  border-radius: 10px; padding: 10px 13px; color: #dcfce7; font-size: 12.5px; line-height: 1.55;
+}
+.vkd-guide-steps { display: flex; flex-direction: column; gap: 9px; }
+.vkd-guide-step {
+  display: flex; gap: 11px; align-items: flex-start; padding: 11px 13px;
+  background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 10px;
+}
+.vkd-guide-step-num {
+  min-width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff;
+  display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: 12px; flex-shrink: 0;
+}
+.vkd-guide-step-title { font-weight: 700; color: var(--text-primary); font-size: 13px; margin-bottom: 3px; }
+.vkd-guide-step-desc { color: var(--text-secondary); font-size: 12.5px; line-height: 1.58; }
+.vkd-guide-section-label { font-weight: 700; color: var(--text-primary); font-size: 13px; margin-top: 4px; }
+.vkd-guide-shortcut-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 7px; }
+.vkd-guide-shortcut-item {
+  display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+  background: rgba(11, 15, 25, 0.65); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; color: var(--text-secondary);
+}
+.vkd-kbd {
+  display: inline-block; padding: 2px 7px; border-radius: 5px; background: #1e293b;
+  border: 1px solid rgba(148, 163, 184, 0.35); color: #e2e8f0; font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px; font-weight: 700; white-space: nowrap; flex-shrink: 0;
+}
+.vkd-guide-tips {
+  background: rgba(245, 158, 11, 0.09); border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: 10px; padding: 10px 14px; font-size: 12.5px; color: #fef3c7;
+}
+.vkd-guide-tips-title { font-weight: 700; margin-bottom: 5px; }
+.vkd-guide-tips ul { padding-left: 18px; display: flex; flex-direction: column; gap: 4px; color: #fde68a; }
+.vkd-guide-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }

@@ -1,6 +1,6 @@
 {
   "name": "videotoolbox",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "private": true,
   "description": "视频工具箱 (VideoToolbox) - 高速多平台视频下载、VMAF 智能压缩与 5 合 1 本地媒体工具箱",
   "repository": {

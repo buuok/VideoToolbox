@@ -541,7 +541,6 @@ function createWindow() {
             webSecurity: true,
         },
     });
-    mainWindow.setMenuBarVisibility(false);
     mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     mainWindow.webContents.on('will-navigate', (event, url) => {
         if (!isTrustedRendererUrl(url, { packaged: app.isPackaged })) event.preventDefault();
@@ -725,6 +724,7 @@ app.whenReady().then(() => {
     });
 
     setupFFmpegPath();
+    require('./downloader-menu.cjs')(() => mainWindow);
     require('./services/binaryWarmup').start(log);
     registerDownloaderIpc();
     registerApiHandlers();

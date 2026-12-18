@@ -116,6 +116,9 @@
     <symbol id="ic-record" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
       <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="#ef4444" stroke="none"/>
     </symbol>
+    <symbol id="ic-book-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
+    </symbol>
     <!-- 三大平台官方风格彩色品牌标 -->
     <symbol id="ic-brand-youtube" viewBox="0 0 24 24">
       <rect x="1.5" y="4.5" width="21" height="15" rx="4.2" fill="#FF0033"/>
@@ -193,6 +196,10 @@
 
         <button id="dl-ui-mode-toggle" class="vkd-pill vkd-pill-btn vkd-mode-toggle" title="点击在「简洁模式（适合新手）」与「专业模式（全部高阶功能）」之间一键切换">
           <svg class="vkd-ic vkd-ic-sm"><use href="#ic-sparkles"/></svg><span>简洁模式</span>
+        </button>
+
+        <button id="dl-open-guide" class="vkd-btn vkd-btn-ghost" title="内置全功能小白使用教程与快捷键指南 (F1)">
+          <svg class="vkd-ic"><use href="#ic-book-open"/></svg><span>教程</span>
         </button>
 
         <button id="dl-open-settings" class="vkd-btn vkd-btn-ghost" title="网络代理、账号登录、命名规则与下载引擎设置">
@@ -1458,7 +1465,7 @@
         <div class="vkd-setting-row" style="justify-content:space-between;">
           <div>
             <div class="vkd-setting-title"><svg class="vkd-ic vkd-ic-green"><use href="#ic-refresh"/></svg><span>软件版本与 GitHub 更新</span></div>
-            <div id="set-app-ver-line" class="vkd-muted" style="margin-top:2px;">当前版本 v3.2.0 · 官方发布源 github.com/buuok/VideoToolbox</div>
+            <div id="set-app-ver-line" class="vkd-muted" style="margin-top:2px;">当前版本 v3.2.1 · 官方发布源 github.com/buuok/VideoToolbox</div>
           </div>
           <div class="vkd-setting-row" style="gap:6px;">
             <button id="set-app-update-check" class="vkd-btn vkd-btn-secondary vkd-btn-sm">检查更新</button>
@@ -1561,11 +1568,29 @@
     </div>
   </div>
 
+  <!-- 内置离线小白使用教程中心弹窗 -->
+  <div id="dl-guide-backdrop" class="vkd-modal-backdrop" style="display:none;">
+    <div class="vkd-modal vkd-guide-modal" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title">
+      <div class="vkd-modal-header">
+        <div>
+          <h3 id="guide-modal-title">📘 视频工具箱 · 小白分步使用教程</h3>
+          <div class="vkd-muted">离线内置全功能操作指南，随时按 F1 或从顶部「帮助」菜单打开</div>
+        </div>
+        <button id="guide-btn-close" class="vkd-icon-btn" title="关闭 (Esc)">✕</button>
+      </div>
+      <div class="vkd-guide-layout">
+        <nav id="guide-nav-list" class="vkd-guide-sidebar" aria-label="教程目录"></nav>
+        <div id="guide-content-body" class="vkd-guide-content"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast 提示容器 -->
   <div id="dl-toast-container" class="vkd-toast-container"></div>
 
   <script src="./downloader.js"></script>
   <script src="./downloader-tools.js"></script>
   <script src="./downloader-recorder.js"></script>
+  <script src="./downloader-guide.js"></script>
 </body>
 </html>

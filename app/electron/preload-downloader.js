@@ -148,6 +148,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('recorder:cursor', handler);
         return () => ipcRenderer.removeListener('recorder:cursor', handler);
     },
+    onMenuAction: (callback) => {
+        const handler = (_e, data) => callback(data);
+        ipcRenderer.on('downloader:menu-action', handler);
+        return () => ipcRenderer.removeListener('downloader:menu-action', handler);
+    },
 
     recorderAppendChunk: (sessionId, chunk) => ipcRenderer.invoke('recorder:append-chunk', sessionId, chunk),
     recorderStartUi: (opts) => ipcRenderer.invoke('recorder:start-ui', opts || {}),

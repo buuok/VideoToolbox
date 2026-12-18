@@ -2671,6 +2671,7 @@
       prefs: { ...state.prefs },
     }),
     openSettings: openDrawer,
+    openGuide: (topic = 'overview') => window._vkdOpenGuide?.(topic),
     switchPanel: switchMainPanel,
     setUiMode: mode => applyUiMode(mode, { persist: false }),
   };

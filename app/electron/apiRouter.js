@@ -20,7 +20,7 @@ function sanitizeErrorMessage(raw) {
 async function routeApiCall(endpoint, data = {}) {
     switch (endpoint) {
         case 'health':
-            return { status: 'ok', app: 'VideoToolbox', version: '3.2.0' };
+            return { status: 'ok', app: 'VideoToolbox', version: '3.2.1' };
 
         case 'open-folder':
             return await settingsService.openFolder(data.path);

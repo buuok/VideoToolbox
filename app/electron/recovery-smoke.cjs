@@ -58,6 +58,18 @@ app.on('web-contents-created', (_event, contents) => {
           await contents.executeJavaScript('window.DownloaderPro && window.DownloaderPro.openSettings && window.DownloaderPro.openSettings()');
           await new Promise(resolve => setTimeout(resolve, 400));
         }
+        if (process.env.VIDEOKIT_SMOKE_OPEN_GUIDE === '1') {
+          const guideOk = await contents.executeJavaScript(`(() => {
+            const topics = window._vkdGuideTopics || [];
+            if (!topics.length || typeof window.DownloaderPro?.openGuide !== 'function') return false;
+            for (const id of topics) window.DownloaderPro.openGuide(id);
+            window.DownloaderPro.openGuide('overview');
+            const modal = document.getElementById('dl-guide-backdrop');
+            return !!(modal && modal.style.display === 'flex' && document.getElementById('guide-content-body')?.textContent?.length > 50);
+          })()`);
+          if (!guideOk) throw new Error('Guide modal verification failed');
+          await new Promise(resolve => setTimeout(resolve, 350));
+        }
         if (process.env.VIDEOKIT_RECOVERY_OFFSCREEN === '1') {
           fs.writeFileSync(path.join(process.env.VIDEOKIT_RECOVERY_DATA, 'downloader-smoke.png'), (await contents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG());
         }
