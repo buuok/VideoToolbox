@@ -53,6 +53,7 @@ function extractInstagramShortcode(rawUrl) {
 function isInstagramShareUrl(rawUrl) {
     try {
         const u = new URL(String(rawUrl || '').trim());
+        if (u.protocol !== 'https:') return false;
         return /(^|\.)(instagram\.com|instagr\.am)$/i.test(u.hostname) && /^\/share\//i.test(u.pathname);
     } catch {
         return false;
@@ -62,6 +63,7 @@ function isInstagramShareUrl(rawUrl) {
 function isFacebookShareUrl(rawUrl) {
     try {
         const u = new URL(String(rawUrl || '').trim());
+        if (u.protocol !== 'https:') return false;
         const h = u.hostname.toLowerCase();
         if (/(^|\.)fb\.watch$/i.test(h)) return true;
         return /(^|\.)(facebook\.com|fb\.com)$/i.test(h) && /^\/share\/[rvp]\//i.test(u.pathname);
@@ -73,16 +75,28 @@ function isFacebookShareUrl(rawUrl) {
 const ALLOWED_IG_HOSTS = ['instagram.com', 'instagr.am', 'cdninstagram.com', 'fbcdn.net'];
 const ALLOWED_FB_HOSTS = ['facebook.com', 'fb.com', 'fb.watch', 'fbcdn.net', 'messenger.com'];
 
-function isPrivateOrLoopbackHost(hostname) {
-    const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-    if (!h || h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return true;
-    if (h === '::1' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:')) return true;
-    const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-    if (!m) return false;
-    const [a, b] = [Number(m[1]), Number(m[2])];
+function isPrivateIpv4Octets(a, b) {
     return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254)
         || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
-        || (a === 100 && b >= 64 && b <= 127);
+        || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+}
+
+function isPrivateOrLoopbackHost(hostname) {
+    const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+    if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+    // IPv6 回环 / 未指定 / ULA (fc00::/7) / Link-Local (fe80::/10) / IPv4-mapped (::ffff:...)
+    if (h === '::' || h === '::1' || /^0*:0*:0*:0*:0*:0*:0*:0*1?$/.test(h)) return true;
+    if (/^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)) return true;
+    const v4MappedDotted = h.match(/^::ffff:(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+    if (v4MappedDotted) return isPrivateIpv4Octets(Number(v4MappedDotted[1]), Number(v4MappedDotted[2]));
+    const v4MappedHex = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (v4MappedHex) {
+        const hi = parseInt(v4MappedHex[1], 16);
+        return isPrivateIpv4Octets((hi >> 8) & 0xff, hi & 0xff);
+    }
+    const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+    if (!m) return false;
+    return isPrivateIpv4Octets(Number(m[1]), Number(m[2]));
 }
 
 function isAllowedRedirectTarget(rawUrl, allowedDomains) {
@@ -145,12 +159,17 @@ async function requestOnce(targetUrl, { method = 'GET', headers = {}, proxy = ''
             });
         }
 
-        // 通过 HTTP 代理发起请求（HTTPS 走 CONNECT 隧道）
+        // 通过 HTTP/HTTPS 代理发起请求（HTTPS 目标走 CONNECT 隧道 + 显式 TLS 校验）
         const pUrl = new URL(httpProxy);
-        const pPort = parseInt(pUrl.port, 10) || 80;
+        const proxyIsHttps = pUrl.protocol === 'https:';
+        const pPort = parseInt(pUrl.port, 10) || (proxyIsHttps ? 443 : 80);
+        const proxyMod = proxyIsHttps ? https : http;
+        const effectiveProxyAuth = proxyAuthHeader || ((pUrl.username || pUrl.password)
+            ? `Basic ${Buffer.from(`${decodeURIComponent(pUrl.username)}:${decodeURIComponent(pUrl.password)}`).toString('base64')}`
+            : '');
         if (!isHttps) {
             return await new Promise((resolve, reject) => {
-                const req = http.request({
+                const req = proxyMod.request({
                     host: pUrl.hostname,
                     port: pPort,
                     method,
@@ -158,15 +177,17 @@ async function requestOnce(targetUrl, { method = 'GET', headers = {}, proxy = ''
                     headers: {
                         ...reqHeaders,
                         Host: target.host,
-                        ...(proxyAuthHeader ? { 'Proxy-Authorization': proxyAuthHeader } : {}),
+                        ...(effectiveProxyAuth ? { 'Proxy-Authorization': effectiveProxyAuth } : {}),
                     },
                     timeout: timeoutMs,
+                    ...(proxyIsHttps ? { servername: pUrl.hostname, rejectUnauthorized: true } : {}),
                 }, res => {
                     const chunks = [];
                     let total = 0;
                     res.on('data', c => {
                         total += c.length;
-                        if (total <= 4 * 1024 * 1024) chunks.push(c);
+                        if (total > 4 * 1024 * 1024) { req.destroy(new Error('响应体积超限')); return; }
+                        chunks.push(c);
                     });
                     res.on('end', () => resolve({
                         status: res.statusCode || 0,
@@ -180,19 +201,20 @@ async function requestOnce(targetUrl, { method = 'GET', headers = {}, proxy = ''
             });
         }
 
-        // HTTPS via HTTP CONNECT tunnel
+        // HTTPS via HTTP/HTTPS CONNECT tunnel
         const targetPort = parseInt(target.port, 10) || 443;
         return await new Promise((resolve, reject) => {
-            const connectReq = http.request({
+            const connectReq = proxyMod.request({
                 host: pUrl.hostname,
                 port: pPort,
                 method: 'CONNECT',
                 path: `${target.hostname}:${targetPort}`,
                 headers: {
                     Host: `${target.hostname}:${targetPort}`,
-                    ...(proxyAuthHeader ? { 'Proxy-Authorization': proxyAuthHeader } : {}),
+                    ...(effectiveProxyAuth ? { 'Proxy-Authorization': effectiveProxyAuth } : {}),
                 },
                 timeout: timeoutMs,
+                ...(proxyIsHttps ? { servername: pUrl.hostname, rejectUnauthorized: true } : {}),
             });
             connectReq.on('timeout', () => connectReq.destroy(new Error('代理隧道超时')));
             connectReq.on('error', reject);
@@ -201,7 +223,8 @@ async function requestOnce(targetUrl, { method = 'GET', headers = {}, proxy = ''
                     socket.destroy();
                     return reject(new Error(`代理隧道建立失败 (${res.statusCode})`));
                 }
-                const tlsSock = tls.connect({ socket, servername: target.hostname });
+                const tlsSock = tls.connect({ socket, servername: target.hostname, rejectUnauthorized: true });
+                tlsSock.on('error', reject);
                 const req = https.request({
                     hostname: target.hostname,
                     port: targetPort,
@@ -215,7 +238,8 @@ async function requestOnce(targetUrl, { method = 'GET', headers = {}, proxy = ''
                     let total = 0;
                     finalRes.on('data', c => {
                         total += c.length;
-                        if (total <= 4 * 1024 * 1024) chunks.push(c);
+                        if (total > 4 * 1024 * 1024) { req.destroy(new Error('响应体积超限')); return; }
+                        chunks.push(c);
                     });
                     finalRes.on('end', () => resolve({
                         status: finalRes.statusCode || 0,
@@ -257,13 +281,16 @@ function parseInstagramEmbedHtml(html, shortcode, sourceUrl = '') {
             || text.match(/<meta[^>]+property=["']og:video(?::secure_url)?["'][^>]+content=["'](https?:\/\/[^"']+)["']/i);
         if (tagMatch) videoUrl = decodeEscapedUrl(tagMatch[1]);
     }
-    if (!videoUrl || !/^https?:\/\//i.test(videoUrl)) return null;
+    if (!videoUrl || !isAllowedRedirectTarget(videoUrl, ALLOWED_IG_HOSTS)) return null;
 
-    // 提取封面图
+    // 提取封面图（严格校验官方 HTTPS 域名，防 SSRF 与恶意追踪地址）
     const thumbMatch = text.match(/"display_url"\s*:\s*"(https?:\\\/\\\/[^"]+|https?:\/\/[^"]+)"/i)
         || text.match(/<img[^>]+class=["'][^"']*EmbeddedMediaImage[^"']*["'][^>]+src=["'](https?:\/\/[^"']+)["']/i)
         || text.match(/<meta[^>]+property=["']og:image["'][^>]+content=["'](https?:\/\/[^"']+)["']/i);
-    if (thumbMatch) thumbnail = decodeEscapedUrl(thumbMatch[1]);
+    if (thumbMatch) {
+        const candThumb = decodeEscapedUrl(thumbMatch[1]);
+        if (isAllowedRedirectTarget(candThumb, ALLOWED_IG_HOSTS)) thumbnail = candThumb;
+    }
 
     // 提取作者用户名
     const userMatch = text.match(/"username"\s*:\s*"([^"\\]{1,64})"/i)
@@ -375,6 +402,8 @@ module.exports = {
     extractInstagramShortcode,
     isInstagramShareUrl,
     isFacebookShareUrl,
+    isPrivateOrLoopbackHost,
+    isAllowedRedirectTarget,
     parseInstagramEmbedHtml,
     fetchInstagramEmbed,
     resolveFacebookShareUrl,

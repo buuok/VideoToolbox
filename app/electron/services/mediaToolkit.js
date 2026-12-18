@@ -60,19 +60,23 @@ function runFfmpeg(args, { cwd, signal, duration = 0, jobId = '', phase = '处�
             signal?.removeEventListener('abort', onAbort);
             if (signal?.aborted) return reject(new Error('已停止处理'));
             if (code === 0) resolve({ stderr });
-            else reject(new Error(`FFmpeg 处理失败 (code ${code}): ${stderr.slice(-400)}`));
+            else reject(new Error(require('./media-error').formatMediaError(stderr, `FFmpeg 处理失败 (code ${code})`)));
         });
     });
 }
 
 function safeOutputFile(inputPath, outputDir, suffix, ext) {
-    const dir = outputDir && outputDir.trim() ? outputDir.trim() : path.dirname(inputPath);
+    const mp = require('./mediaPaths');
+    const safeIn = mp.assertSafeLocalPath(inputPath, '源文件');
+    const dir = outputDir && outputDir.trim() ? mp.assertSafeLocalPath(outputDir, '输出目录') : path.dirname(safeIn);
     fs.mkdirSync(dir, { recursive: true });
-    const base = path.parse(inputPath).name;
-    let candidate = path.join(dir, `${base}_${suffix}.${ext}`);
+    const base = path.parse(safeIn).name;
+    const safeSuffix = String(suffix || 'out').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32) || 'out';
+    const safeExt = String(ext || 'mp4').replace(/[^a-zA-Z0-9]+/g, '').slice(0, 8) || 'mp4';
+    let candidate = path.join(dir, `${base}_${safeSuffix}.${safeExt}`);
     let idx = 2;
     while (fs.existsSync(candidate)) {
-        candidate = path.join(dir, `${base}_${suffix}_${idx}.${ext}`);
+        candidate = path.join(dir, `${base}_${safeSuffix}_${idx}.${safeExt}`);
         idx++;
     }
     return candidate;
@@ -88,7 +92,8 @@ function cancelToolJob(jobId) {
 /** 1) 无损秒转 MP4（重封装） */
 async function remuxToMp4(inputPath, options = {}) {
     const { outputDir = '', jobId = crypto.randomUUID(), onProgress = null } = options;
-    if (!inputPath || !fs.existsSync(inputPath)) throw new Error('找不到源视频文件');
+    inputPath = require('./mediaPaths').assertSafeLocalPath(inputPath, '源视频');
+    if (!fs.existsSync(inputPath)) throw new Error('找不到源视频文件');
     const controller = new AbortController();
     activeToolJobs.set(jobId, controller);
     let tmpOut = '';
@@ -148,7 +153,8 @@ async function extractOrMuteAudio(inputPath, options = {}) {
         jobId = crypto.randomUUID(),
         onProgress = null,
     } = options;
-    if (!inputPath || !fs.existsSync(inputPath)) throw new Error('找不到源视频文件');
+    inputPath = require('./mediaPaths').assertSafeLocalPath(inputPath, '源视频');
+    if (!fs.existsSync(inputPath)) throw new Error('找不到源视频文件');
     const controller = new AbortController();
     activeToolJobs.set(jobId, controller);
     let tmpOut = '';
@@ -239,8 +245,11 @@ async function burnSubtitles(videoPath, subtitlePath, options = {}) {
         jobId = crypto.randomUUID(),
         onProgress = null,
     } = options;
-    if (!videoPath || !fs.existsSync(videoPath)) throw new Error('找不到源视频文件');
-    if (!subtitlePath || !fs.existsSync(subtitlePath)) throw new Error('找不到字幕文件（.srt / .ass / .vtt）');
+    const mp = require('./mediaPaths');
+    videoPath = mp.assertSafeLocalPath(videoPath, '源视频');
+    subtitlePath = mp.assertSafeLocalPath(subtitlePath, '字幕文件');
+    if (!fs.existsSync(videoPath)) throw new Error('找不到源视频文件');
+    if (!fs.existsSync(subtitlePath)) throw new Error('找不到字幕文件（.srt / .ass / .vtt）');
 
     const controller = new AbortController();
     activeToolJobs.set(jobId, controller);
@@ -303,7 +312,8 @@ async function trimVideo(inputPath, options = {}) {
         jobId = crypto.randomUUID(),
         onProgress = null,
     } = options;
-    if (!inputPath || !fs.existsSync(inputPath)) throw new Error('找不到源视频文件');
+    inputPath = require('./mediaPaths').assertSafeLocalPath(inputPath, '源视频');
+    if (!fs.existsSync(inputPath)) throw new Error('找不到源视频文件');
     const s = Math.max(0, Number(startSec) || 0);
     const e = Math.max(0, Number(endSec) || 0);
     if (e <= s + 0.1) throw new Error('结束时间必须大于开始时间');
@@ -367,7 +377,11 @@ async function concatVideos(filePaths, options = {}) {
         jobId = crypto.randomUUID(),
         onProgress = null,
     } = options;
-    const files = (Array.isArray(filePaths) ? filePaths : []).filter(p => typeof p === 'string' && p.trim() && fs.existsSync(p));
+    const mp = require('./mediaPaths');
+    const files = (Array.isArray(filePaths) ? filePaths : [])
+        .filter(p => typeof p === 'string' && p.trim() && !mp.isUncOrDevicePath(p))
+        .map(p => path.resolve(p))
+        .filter(p => fs.existsSync(p));
     if (files.length < 2) throw new Error('请至少选择 2 个存在的视频文件进行合并');
 
     const controller = new AbortController();
@@ -490,7 +504,8 @@ async function captureFrame(inputPath, options = {}) {
         jobId = crypto.randomUUID(),
         onProgress = null,
     } = options;
-    if (!inputPath || !fs.existsSync(inputPath)) throw new Error('找不到源视频文件');
+    inputPath = require('./mediaPaths').assertSafeLocalPath(inputPath, '源视频');
+    if (!fs.existsSync(inputPath)) throw new Error('找不到源视频文件');
     const t = Math.max(0, Number(timeSec) || 0);
     const controller = new AbortController();
     activeToolJobs.set(jobId, controller);
@@ -531,7 +546,8 @@ async function trimBatch(inputPath, segments, options = {}) {
         jobId = crypto.randomUUID(),
         onProgress = null,
     } = options;
-    if (!inputPath || !fs.existsSync(inputPath)) throw new Error('找不到源视频文件');
+    inputPath = require('./mediaPaths').assertSafeLocalPath(inputPath, '源视频');
+    if (!fs.existsSync(inputPath)) throw new Error('找不到源视频文件');
     const cleanSegs = (Array.isArray(segments) ? segments : [])
         .map(seg => ({
             startSec: Math.max(0, Number(seg?.startSec ?? seg?.start_sec) || 0),

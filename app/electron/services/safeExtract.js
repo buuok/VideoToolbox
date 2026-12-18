@@ -41,9 +41,13 @@ function assertNoSymlinkInTree(root, target) {
     }
 }
 
+const WIN_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
 module.exports = function safeExtract(archive, options = {}) {
-    const requestedRoot = path.resolve(String(options.dir || ''));
-    if (!requestedRoot) return Promise.reject(new Error('ZIP destination directory is required'));
+    if (!options || typeof options.dir !== 'string' || !options.dir.trim()) {
+        return Promise.reject(new Error('ZIP destination directory is required'));
+    }
+    const requestedRoot = path.resolve(options.dir.trim());
     fs.mkdirSync(requestedRoot, { recursive: true });
     if (fs.lstatSync(requestedRoot).isSymbolicLink()) {
         return Promise.reject(new Error('ZIP destination is a symbolic link'));
@@ -83,12 +87,12 @@ module.exports = function safeExtract(archive, options = {}) {
                     }
 
                     const rawName = String(entry.fileName || '');
-                    if (!rawName || rawName.includes('\0') || rawName.includes('\\') || /^[a-zA-Z]:/.test(rawName) || rawName.startsWith('/')) {
+                    if (!rawName || /[\x00-\x1f]/.test(rawName) || rawName.includes('\\') || rawName.includes(':') || rawName.startsWith('/')) {
                         return fail(new Error('ZIP path contains forbidden characters or root'));
                     }
-                    const segments = rawName.split('/');
-                    if (segments.some(seg => seg === '..')) {
-                        return fail(new Error('ZIP path traversal detected'));
+                    const segments = rawName.split('/').filter(Boolean);
+                    if (segments.some(seg => seg === '..' || WIN_RESERVED_NAME_RE.test(seg))) {
+                        return fail(new Error('ZIP path traversal or reserved device name detected'));
                     }
 
                     // 拒绝 POSIX symlink (0xa000) 及 Windows reparse point (0x0400)

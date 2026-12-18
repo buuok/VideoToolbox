@@ -83,17 +83,36 @@
     return String(str || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
+  function isPrivateIpv4Octets(a, b) {
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+      || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+
   function sanitizeThumbUrl(raw) {
     try {
       const u = new URL(String(raw || '').trim());
-      if (u.protocol !== 'https:') return '';
-      const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-      if (!h || h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || h === '::1') return '';
-      if (/^(127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(h)) return '';
+      if (u.protocol !== 'https:' || u.username || u.password) return '';
+      const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+      if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return '';
+      if (h === '::' || h === '::1' || /^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)) return '';
+      const v4m = h.match(/^::ffff:(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+      if (v4m && isPrivateIpv4Octets(Number(v4m[1]), Number(v4m[2]))) return '';
+      const v4mh = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+      if (v4mh) {
+        const hi = parseInt(v4mh[1], 16);
+        if (isPrivateIpv4Octets((hi >> 8) & 0xff, hi & 0xff)) return '';
+      }
+      const m4 = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+      if (m4 && isPrivateIpv4Octets(Number(m4[1]), Number(m4[2]))) return '';
       return u.href;
     } catch {
       return '';
     }
+  }
+
+  function maskProxyDisplay(raw) {
+    return String(raw || '').replace(/([a-zA-Z0-9+.-]+:\/\/)([^:@/\s]+(?::[^@/\s]+)?)@/g, '$1***@');
   }
 
   document.addEventListener('error', (e) => {
@@ -1182,9 +1201,10 @@
     state.net = data;
     const dot = $('dl-proxy-dot');
     const pillText = $('dl-proxy-pill-text');
-    if (data.effective_proxy) {
+    const safeEffProxy = maskProxyDisplay(data.effective_proxy || '');
+    if (safeEffProxy) {
       dot.className = 'vkd-dot online';
-      pillText.textContent = `代理 ${data.effective_proxy.replace(/^https?:\/\/|^socks5h?:\/\//i, '')}`;
+      pillText.textContent = `代理 ${safeEffProxy.replace(/^https?:\/\/|^socks[45]h?:\/\//i, '')}`;
     } else if (data.proxy === 'none') {
       dot.className = 'vkd-dot';
       pillText.textContent = '直连模式';
@@ -1209,8 +1229,8 @@
     fileRow.style.display = browserEl.value === 'file' ? 'flex' : 'none';
 
     const lines = [];
-    lines.push(data.effective_proxy
-      ? `✅ 当前走代理：${data.effective_proxy}`
+    lines.push(safeEffProxy
+      ? `✅ 当前走代理：${safeEffProxy}`
       : '🌐 当前直连模式（不使用 VPN/代理；若所在网络无法访问海外网站，可在此切换自动检测或填写代理）');
     if (data.effective_cookies) lines.push(`备用登录源：${data.effective_cookies}`);
     $('set-net-status').textContent = lines.join(' · ');
@@ -2031,7 +2051,7 @@
       const pr = item.previewResult;
       const estSize = formatBytes(pr.est_full_size);
       const saveTxt = pr.est_saved_percent > 0 ? `（预计省 ${pr.est_saved_percent.toFixed(1)}%）` : '（原片已较紧凑）';
-      return `<div class="vkd-card-status ok">👁️ 8 秒试压预估：整片约 ${escapeHtml(estSize)}${escapeHtml(saveTxt)} <button class="vkd-inline-fix-btn" data-caction="play-preview" data-id="${item.id}">▶ 播放 8 秒样片</button></div>`;
+      return `<div class="vkd-card-status ok">👁️ 8 秒试压预估：整片约 ${escapeHtml(estSize)}${escapeHtml(saveTxt)} <button class="vkd-inline-fix-btn" data-caction="play-preview" data-id="${escapeHtml(item.id)}">▶ 播放 8 秒样片</button></div>`;
     }
     return `<div class="vkd-card-status">${escapeHtml(item.message || '等待压缩')}</div>`;
   }
@@ -2566,8 +2586,9 @@
     try {
       const res = await api('video/quick-net-check', {});
       if (res && res.youtube_ok === false) {
-        textEl.textContent = res.proxy
-          ? `🌐 已检测到代理 ${res.proxy}，但当前无法连接 YouTube，请检查代理节点是否正常`
+        const safeCheckProxy = maskProxyDisplay(res.proxy || '');
+        textEl.textContent = safeCheckProxy
+          ? `🌐 已检测到代理 ${safeCheckProxy}，但当前无法连接 YouTube，请检查代理节点是否正常`
           : '🌐 当前为直连模式且无法直接访问 YouTube；若所在网络需要代理，可点「⚙ 代理设置」开启代理';
         banner.style.display = 'flex';
       } else {

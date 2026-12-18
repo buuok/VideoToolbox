@@ -8,7 +8,23 @@
  */
 (function () {
   const $ = id => document.getElementById(id);
-  const VIDEO_HOST_RE = /^https?:\/\/([^/]+\.)?(youtube\.com|youtu\.be|facebook\.com|fb\.watch|fb\.com|instagram\.com|instagr\.am|tiktok\.com|douyin\.com|bilibili\.com|b23\.tv|x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com|xiaohongshu\.com|xhslink\.com|threads\.net|threads\.com|vimeo\.com|reddit\.com|redd\.it|twitch\.tv|pinterest\.com|pin\.it)(\/|$)/i;
+  const ALLOWED_VIDEO_DOMAINS = [
+    'youtube.com', 'youtu.be', 'facebook.com', 'fb.watch', 'fb.com',
+    'instagram.com', 'instagr.am', 'tiktok.com', 'douyin.com',
+    'bilibili.com', 'b23.tv', 'x.com', 'twitter.com',
+    'fxtwitter.com', 'vxtwitter.com', 'fixupx.com',
+    'xiaohongshu.com', 'xhslink.com', 'threads.net', 'threads.com',
+    'vimeo.com', 'reddit.com', 'redd.it', 'twitch.tv', 'pinterest.com', 'pin.it',
+  ];
+  function isAllowedVideoHostUrl(raw) {
+    try {
+      const u = new URL(String(raw || '').trim());
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+      if (u.username || u.password) return false;
+      const h = u.hostname.toLowerCase().replace(/\.+$/, '');
+      return ALLOWED_VIDEO_DOMAINS.some(d => h === d || h.endsWith('.' + d));
+    } catch { return false; }
+  }
 
   function boot() {
     const B = window._vkdBridge;
@@ -327,14 +343,14 @@
     let capturedClipUrls = [];
     try {
       const initClip = window.electronAPI?.readClipboardText?.() || '';
-      const initUrls = B.extractUrls(initClip).filter(u => VIDEO_HOST_RE.test(u));
+      const initUrls = B.extractUrls(initClip).filter(isAllowedVideoHostUrl);
       if (initUrls.length) lastClipSig = initUrls.join('\n');
     } catch { }
 
     setInterval(() => {
       if (!B.state.prefs.clipWatch) return;
       const txt = window.electronAPI?.readClipboardText?.() || '';
-      const urls = B.extractUrls(txt).filter(u => VIDEO_HOST_RE.test(u));
+      const urls = B.extractUrls(txt).filter(isAllowedVideoHostUrl);
       if (!urls.length) return;
       const sig = urls.join('\n');
       if (sig === lastClipSig) return;

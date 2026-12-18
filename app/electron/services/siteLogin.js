@@ -7,9 +7,112 @@
  */
 'use strict';
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 const cdpClient = require('./cdpClient');
+
+const COOKIE_ENC_PREFIX = 'VK_SAFE_COOKIE_V1:';
+
+function getSafeStorage() {
+    try {
+        const { safeStorage } = require('electron');
+        if (safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()) {
+            return safeStorage;
+        }
+    } catch { }
+    return null;
+}
+
+function encryptedCookiePath(file) {
+    return String(file || '').replace(/\.txt$/i, '.enc');
+}
+
+function isDefaultManagedCookiePath(file) {
+    try {
+        const p = path.resolve(file);
+        return p === path.resolve(cookiesFilePath()) || p === path.resolve(youtubeCookiesFilePath());
+    } catch { return false; }
+}
+
+function readCookiePlainText(file) {
+    if (!file) return '';
+    const ss = getSafeStorage();
+    const encPath = encryptedCookiePath(file);
+    // 1) 优先读取 DPAPI 加密副本（.enc）
+    if (ss && encPath !== file && fs.existsSync(encPath)) {
+        try {
+            const raw = fs.readFileSync(encPath, 'utf8').trim();
+            if (raw.startsWith(COOKIE_ENC_PREFIX)) {
+                return ss.decryptString(Buffer.from(raw.slice(COOKIE_ENC_PREFIX.length), 'base64'));
+            }
+        } catch { return ''; }
+    }
+    // 2) 读取指定路径（兼容自定义测试文件或旧版明文文件，运行在 Electron 下自动迁移为加密存储并删除旧明文）
+    if (!fs.existsSync(file)) return '';
+    try {
+        const raw = fs.readFileSync(file, 'utf8');
+        if (raw.startsWith(COOKIE_ENC_PREFIX)) {
+            if (!ss) return '';
+            return ss.decryptString(Buffer.from(raw.slice(COOKIE_ENC_PREFIX.length).trim(), 'base64'));
+        }
+        if (ss && isDefaultManagedCookiePath(file) && encPath !== file) {
+            try {
+                const enc = COOKIE_ENC_PREFIX + ss.encryptString(raw).toString('base64');
+                fs.mkdirSync(path.dirname(encPath), { recursive: true });
+                fs.writeFileSync(encPath, enc, { encoding: 'utf8', mode: 0o600 });
+                fs.unlinkSync(file);
+            } catch { }
+        }
+        return raw;
+    } catch { return ''; }
+}
+
+function hasCookieStorage(file) {
+    if (!file) return false;
+    const encPath = encryptedCookiePath(file);
+    return (encPath !== file && fs.existsSync(encPath)) || fs.existsSync(file);
+}
+
+/** 解密 Cookie 到短期随机临时文件供单次 yt-dlp 调用，调用方须在 finally 中执行 cleanup() */
+function materializeTempCookieFile(kind = 'site') {
+    const file = kind === 'youtube' ? youtubeCookiesFilePath() : cookiesFilePath();
+    if (!hasCookieStorage(file)) return null;
+    const plain = readCookiePlainText(file);
+    if (!plain || !plain.trim()) return null;
+    const tmpFile = path.join(os.tmpdir(), `vk-ck-${crypto.randomBytes(12).toString('hex')}.txt`);
+    fs.writeFileSync(tmpFile, plain, { encoding: 'utf8', mode: 0o600 });
+    return {
+        filePath: tmpFile,
+        cleanup: () => { try { fs.unlinkSync(tmpFile); } catch { } },
+    };
+}
+
+function isYoutubeHttpsUrl(rawUrl) {
+    try {
+        const u = new URL(String(rawUrl || '').trim());
+        return u.protocol === 'https:' && matchesDomain(u.hostname, ['youtube.com']);
+    } catch { return false; }
+}
+
+function pendingClearSitesPath() {
+    return path.join(require('./settings').getBackendDir(), 'login_clear_sites.json');
+}
+function loadPendingClearSites() {
+    try {
+        const arr = JSON.parse(fs.readFileSync(pendingClearSitesPath(), 'utf8'));
+        return new Set(Array.isArray(arr) ? arr.map(String) : []);
+    } catch { return new Set(); }
+}
+function savePendingClearSites(set) {
+    try {
+        const fp = pendingClearSitesPath();
+        if (!set.size) { try { fs.unlinkSync(fp); } catch { } return; }
+        fs.mkdirSync(path.dirname(fp), { recursive: true });
+        fs.writeFileSync(fp, JSON.stringify([...set]), 'utf8');
+    } catch { }
+}
 
 const SITES = {
     instagram: {
@@ -82,15 +185,14 @@ function toNetscape(cookies) {
     return lines.join('\n') + '\n';
 }
 
-/** 读现有 cookies.txt，判断各站是否已登录（只看 cookie 名字和是否过期，不读值） */
+/** 读现有 Cookie（自动透明解密），判断各站是否已登录（只看 cookie 名字和是否过期，不读值） */
 function status(file = cookiesFilePath(), ytFile = null) {
     const defaultPath = cookiesFilePath();
     const resolvedYt = ytFile || (file === defaultPath ? youtubeCookiesFilePath() : youtubeCookiesFilePath(file));
     const result = {};
     const now = Date.now() / 1000;
     const parseRows = f => {
-        let text = '';
-        try { text = fs.readFileSync(f, 'utf8'); } catch { }
+        const text = readCookiePlainText(f);
         return text.split(/\r?\n/).filter(l => l && (!l.startsWith('#') || l.startsWith('#HttpOnly_'))).map(l => l.split('\t'));
     };
     const igFbRows = parseRows(file);
@@ -99,7 +201,7 @@ function status(file = cookiesFilePath(), ytFile = null) {
         const rows = key === 'youtube' ? ytRows : igFbRows;
         result[key] = hasValidLoginCookie(rows, site, now);
     }
-    return { file: fs.existsSync(file) ? file : '', youtubeFile: fs.existsSync(resolvedYt) ? resolvedYt : '', ...result };
+    return { file: hasCookieStorage(file) ? file : '', youtubeFile: hasCookieStorage(resolvedYt) ? resolvedYt : '', ...result };
 }
 
 function hasSessionSiteLogin(allCookies, siteKey) {
@@ -229,18 +331,31 @@ async function loginWithSystemBrowser(siteKey, { proxy = null, browser = findSys
     if (activeBrowserLogin) throw new Error('登录浏览器窗口已经打开，请先在那个窗口里完成登录');
 
     activeBrowserLogin = true;
-    const port = await cdpClient.getFreeLoopbackPort();
     const profileDir = path.join(require('./settings').getBackendDir(), 'login-browser-profile');
     fs.mkdirSync(profileDir, { recursive: true });
+    const activePortFile = path.join(profileDir, 'DevToolsActivePort');
+    try { fs.unlinkSync(activePortFile); } catch { }
+
+    // 剥离代理中的账号密码后再传给浏览器命令行（Chromium --proxy-server 不接受内联账密且避免 CLI 泄露）
+    let safeBrowserProxy = '';
+    if (proxy) {
+        try {
+            const pu = new URL(String(proxy).trim());
+            if (/^(https?|socks[45]h?):$/i.test(pu.protocol) && pu.hostname && !/[\s"'\\]/.test(pu.host)) {
+                const proto = pu.protocol.toLowerCase().replace(/^socks5h:$/, 'socks5:');
+                safeBrowserProxy = `${proto}//${pu.host}`;
+            }
+        } catch { }
+    }
 
     const args = [
         `--user-data-dir=${profileDir}`,
-        `--remote-debugging-port=${port}`,
+        '--remote-debugging-port=0',
         '--remote-debugging-address=127.0.0.1',
         '--no-first-run',
         '--no-default-browser-check',
         '--window-size=1060,780',
-        ...(proxy ? [`--proxy-server=${proxy.replace(/^socks5h?:\/\//i, 'socks5://')}`] : []),
+        ...(safeBrowserProxy ? [`--proxy-server=${safeBrowserProxy}`] : []),
         site.url,
     ];
 
@@ -250,6 +365,7 @@ async function loginWithSystemBrowser(siteKey, { proxy = null, browser = findSys
     let cancelled = false;
     let latestCookies = [];
     let autoDetected = false;
+    let activePort = 0;
 
     activeLoginCanceller = () => {
         cancelled = true;
@@ -272,27 +388,39 @@ async function loginWithSystemBrowser(siteKey, { proxy = null, browser = findSys
             proc.once('error', () => { exited = true; resolve(); });
         });
 
-        // 等待本地 CDP 端口就绪（最长 12 秒）
-        let versionInfo = null;
-        const deadline = Date.now() + 12000;
+        // 从 Chromium 写入的 DevToolsActivePort 读取系统分配端口与 WS 路径（消除预占端口 TOCTOU 竞态）
+        let wsUrl = '';
+        const deadline = Date.now() + 14000;
         while (!exited && Date.now() < deadline) {
             try {
-                versionInfo = await cdpClient.httpGetJson(`http://127.0.0.1:${port}/json/version`, 800);
-                if (versionInfo?.webSocketDebuggerUrl) break;
+                if (fs.existsSync(activePortFile)) {
+                    const lines = fs.readFileSync(activePortFile, 'utf8').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+                    const pNum = parseInt(lines[0], 10);
+                    if (Number.isInteger(pNum) && pNum >= 1 && pNum <= 65535) {
+                        activePort = pNum;
+                        if (lines[1] && lines[1].startsWith('/devtools/')) {
+                            wsUrl = `ws://127.0.0.1:${activePort}${lines[1]}`;
+                            break;
+                        }
+                        const info = await cdpClient.httpGetJson(`http://127.0.0.1:${activePort}/json/version`, 800);
+                        if (info?.webSocketDebuggerUrl) { wsUrl = info.webSocketDebuggerUrl; break; }
+                    }
+                }
             } catch { }
-            await new Promise(r => setTimeout(r, 250));
+            await new Promise(r => setTimeout(r, 200));
         }
 
-        if (!versionInfo?.webSocketDebuggerUrl) {
+        if (!wsUrl || !activePort) {
             await exitPromise;
             throw new Error(`未能连接到 ${browser.name} 登录窗口，请重试或改用备用方式`);
         }
 
-        ws = await cdpClient.connectWs(versionInfo.webSocketDebuggerUrl, 5000);
+        ws = await cdpClient.connectWs(wsUrl, 5000);
 
-        // 若该独立浏览器里曾留有旧账号的同站 Cookie 且用户正在重新登录，先清掉该站旧 Cookie 再导航，避免瞬间误判
-        const alreadyHadAppCookie = !!status()[siteKey];
-        if (alreadyHadAppCookie) {
+        // 若正在重登、或该站此前执行过单站退出（pendingClear），先清掉浏览器 profile 中该站旧 Cookie，避免幽灵秒登
+        const pendingClear = loadPendingClearSites();
+        const shouldClearOld = !!status()[siteKey] || pendingClear.has(siteKey);
+        if (shouldClearOld) {
             try {
                 const initRes = await ws.send('Storage.getCookies', {});
                 const oldSiteCookies = normalizeCdpCookies(initRes.cookies).filter(c => matchesDomain(c.domain, site.domains));
@@ -302,8 +430,7 @@ async function loginWithSystemBrowser(siteKey, { proxy = null, browser = findSys
                     if (pageTarget) {
                         const att = await ws.send('Target.attachToTarget', { targetId: pageTarget.targetId, flatten: true });
                         if (att?.sessionId) {
-                            // 通过目标页面的 Network.deleteCookies 清理该站旧 Cookie，避免重登秒退
-                            const pageWsUrl = `ws://127.0.0.1:${port}/devtools/page/${pageTarget.targetId}`;
+                            const pageWsUrl = `ws://127.0.0.1:${activePort}/devtools/page/${pageTarget.targetId}`;
                             let pageWs = null;
                             try {
                                 pageWs = await cdpClient.connectWs(pageWsUrl, 3000);
@@ -317,6 +444,7 @@ async function loginWithSystemBrowser(siteKey, { proxy = null, browser = findSys
                         }
                     }
                 }
+                if (pendingClear.delete(siteKey)) savePendingClearSites(pendingClear);
             } catch { }
         }
 
@@ -330,7 +458,7 @@ async function loginWithSystemBrowser(siteKey, { proxy = null, browser = findSys
                     if (siteKey === 'youtube') {
                         const targets = await ws.send('Target.getTargets', {}, 3000).catch(() => ({ targetInfos: [] }));
                         const pages = (targets.targetInfos || []).filter(t => t.type === 'page');
-                        urlReady = pages.some(t => /^https:\/\/([^/]+\.)?youtube\.com(\/|$)/i.test(String(t.url || '')));
+                        urlReady = pages.some(t => isYoutubeHttpsUrl(t.url));
                     }
                     if (urlReady) {
                         autoDetected = true;
@@ -398,23 +526,24 @@ async function login(siteKey, { proxy = null } = {}) {
     openWindow = win;
 
     const allowedHosts = site.allowedLoginHosts || ALL_DOMAINS;
-    win.webContents.on('will-navigate', (event, navUrl) => {
+    const isAllowedLoginUrl = (raw) => {
         try {
-            const parsed = new URL(navUrl);
-            if (parsed.protocol !== 'https:' || !matchesDomain(parsed.hostname, allowedHosts)) {
-                event.preventDefault();
-            }
-        } catch {
-            event.preventDefault();
-        }
+            const parsed = new URL(raw);
+            return parsed.protocol === 'https:' && matchesDomain(parsed.hostname, allowedHosts);
+        } catch { return false; }
+    };
+    win.webContents.on('will-navigate', (event, navUrl) => {
+        if (!isAllowedLoginUrl(navUrl)) event.preventDefault();
+    });
+    win.webContents.on('will-redirect', (event, navUrl) => {
+        if (!isAllowedLoginUrl(navUrl)) event.preventDefault();
+    });
+    win.webContents.on('will-attach-webview', (event) => {
+        event.preventDefault();
     });
     win.webContents.setWindowOpenHandler(({ url }) => {
-        if (/^https:\/\//i.test(url)) {
-            try {
-                const host = new URL(url).hostname;
-                if (matchesDomain(host, allowedHosts)) { win.loadURL(url); return { action: 'deny' }; }
-            } catch { }
-            shell.openExternal(url).catch(() => { });
+        if (isAllowedLoginUrl(url)) {
+            win.loadURL(url);
         }
         return { action: 'deny' };
     });
@@ -429,8 +558,7 @@ async function login(siteKey, { proxy = null } = {}) {
             const currentUrl = win.webContents.getURL() || '';
             const all = await ses.cookies.get({});
             const loggedIn = hasSessionSiteLogin(all, siteKey);
-            const urlReady = siteKey !== 'youtube'
-                || /^https:\/\/([^/]+\.)?youtube\.com(\/|$)/i.test(currentUrl);
+            const urlReady = siteKey !== 'youtube' || isYoutubeHttpsUrl(currentUrl);
             if (loggedIn && urlReady) {
                 autoDetected = true;
                 clearInterval(pollTimer);
@@ -538,21 +666,33 @@ function parseCookieText(text, siteHint = '') {
     return cookies;
 }
 
-/** 读现有 cookies.txt 的行（保留其它网站的，用新导入的替换同一网站的） */
+/** 读现有 Cookie 的行（自动透明解密，保留其它网站的，用新导入的替换同一网站的） */
 function readRows(file) {
-    let text = '';
-    try { text = fs.readFileSync(file, 'utf8'); } catch { }
+    const text = readCookiePlainText(file);
     return text.split(/\r?\n/).filter(l => l && (!l.startsWith('#') || l.startsWith('#HttpOnly_')) && l.split('\t').length >= 7);
 }
 
 function writeCookieFile(file, rows) {
+    const encPath = encryptedCookiePath(file);
     if (!rows.length) {
         try { fs.unlinkSync(file); } catch { }
+        if (encPath !== file) try { fs.unlinkSync(encPath); } catch { }
         return;
     }
     const header = ['# Netscape HTTP Cookie File', '# 由 VideoKit 导入，请勿分享此文件', ''];
+    const plain = [...header, ...rows].join('\n') + '\n';
+    const ss = getSafeStorage();
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, [...header, ...rows].join('\n') + '\n', { encoding: 'utf8', mode: 0o600 });
+    if (ss) {
+        const encrypted = COOKIE_ENC_PREFIX + ss.encryptString(plain).toString('base64');
+        const dst = (isDefaultManagedCookiePath(file) && encPath !== file) ? encPath : file;
+        fs.writeFileSync(dst, encrypted, { encoding: 'utf8', mode: 0o600 });
+        if (dst !== file) {
+            try { fs.unlinkSync(file); } catch { }
+        }
+        return;
+    }
+    fs.writeFileSync(file, plain, { encoding: 'utf8', mode: 0o600 });
 }
 
 function importCookies(text, siteHint = '', file = cookiesFilePath(), ytFile = null) {
@@ -579,17 +719,41 @@ function importCookies(text, siteHint = '', file = cookiesFilePath(), ytFile = n
     return { imported: cookies.length, sites: [...sites], warning: missing.join('；'), ...st };
 }
 
-/** 退出登录/清除 Cookie：支持按站点单独清除或全部清除 */
+async function clearElectronPartitionCookiesForSite(siteKey) {
+    const site = SITES[siteKey];
+    if (!site) return;
+    try {
+        const { session } = require('electron');
+        const ses = session.fromPartition(PARTITION);
+        const all = await ses.cookies.get({});
+        for (const c of all) {
+            if (!c || !matchesDomain(c.domain, site.domains)) continue;
+            const host = String(c.domain || '').replace(/^\./, '');
+            const url = `${c.secure ? 'https' : 'http'}://${host}${c.path || '/'}`;
+            await ses.cookies.remove(url, c.name).catch(() => { });
+        }
+    } catch { }
+}
+
+/** 退出登录/清除 Cookie：支持按站点单独清除（同步清加密文件 + 内置会话 + 标记下次系统浏览器清站）或全部清除 */
 async function logout(site = 'all') {
     const target = String(site || 'all').toLowerCase();
     if (target === 'youtube') {
-        try { fs.unlinkSync(youtubeCookiesFilePath()); } catch { }
+        writeCookieFile(youtubeCookiesFilePath(), []);
+        await clearElectronPartitionCookiesForSite('youtube');
+        const pending = loadPendingClearSites();
+        pending.add('youtube');
+        savePendingClearSites(pending);
         return status();
     }
     if (target === 'instagram' || target === 'facebook') {
         const file = cookiesFilePath();
         const keep = readRows(file).filter(l => siteOfDomain(l.split('\t')[0].replace(/^#HttpOnly_/, '')) !== target);
         writeCookieFile(file, keep);
+        await clearElectronPartitionCookiesForSite(target);
+        const pending = loadPendingClearSites();
+        pending.add(target);
+        savePendingClearSites(pending);
         return status();
     }
     try {
@@ -597,12 +761,13 @@ async function logout(site = 'all') {
         const ses = session.fromPartition(PARTITION);
         await ses.clearStorageData();
     } catch { }
-    try { fs.unlinkSync(cookiesFilePath()); } catch { }
-    try { fs.unlinkSync(youtubeCookiesFilePath()); } catch { }
+    writeCookieFile(cookiesFilePath(), []);
+    writeCookieFile(youtubeCookiesFilePath(), []);
+    savePendingClearSites(new Set());
     if (!activeBrowserLogin) {
         try { fs.rmSync(path.join(require('./settings').getBackendDir(), 'login-browser-profile'), { recursive: true, force: true }); } catch { }
     }
     return status();
 }
 
-module.exports = { SITES, login, cancelLogin, logout, status, toNetscape, cookiesFilePath, youtubeCookiesFilePath, matchesDomain, parseCookieText, importCookies, hasSessionSiteLogin, findSystemChromium, getLoginBrowserInfo, normalizeCdpCookies };
+module.exports = { SITES, login, cancelLogin, logout, status, toNetscape, cookiesFilePath, youtubeCookiesFilePath, encryptedCookiePath, hasCookieStorage, materializeTempCookieFile, isYoutubeHttpsUrl, matchesDomain, parseCookieText, importCookies, hasSessionSiteLogin, findSystemChromium, getLoginBrowserInfo, normalizeCdpCookies };

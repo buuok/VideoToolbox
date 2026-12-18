@@ -135,7 +135,7 @@ function createSocksHttpBridge(socksUrl, options = {}) {
     const socksCfg = parseSocks5Url(socksUrl);
     if (!socksCfg) return Promise.reject(new Error('无效的 SOCKS5 代理地址'));
 
-    const requireAuth = options?.requireAuth === true;
+    const requireAuth = options?.requireAuth !== false;
     const authToken = requireAuth ? crypto.randomBytes(24).toString('hex') : '';
     const expectedAuthHeader = requireAuth ? `Basic ${Buffer.from(`vk:${authToken}`).toString('base64')}` : '';
     const expectedAuthBuf = requireAuth ? Buffer.from(expectedAuthHeader, 'utf8') : null;
@@ -147,6 +147,10 @@ function createSocksHttpBridge(socksUrl, options = {}) {
         return crypto.timingSafeEqual(providedBuf, expectedAuthBuf);
     };
     const stripCrlf = (s) => String(s || '').replace(/[\r\n\0]+/g, '');
+    const isBlockedHost = (host) => {
+        if (options?.allowPrivateTargets === true) return false;
+        try { return require('./instagramEmbed').isPrivateOrLoopbackHost(host); } catch { return false; }
+    };
 
     const activeSockets = new Set();
     const track = s => {
@@ -156,21 +160,27 @@ function createSocksHttpBridge(socksUrl, options = {}) {
     };
 
     const server = http.createServer((req, res) => {
+        track(req.socket);
         if (!isAuthorized(req)) {
             res.writeHead(407, { 'Proxy-Authenticate': 'Basic realm="VideoKit"' });
             res.end('Proxy Authentication Required');
             return;
         }
-        // 明文 HTTP 代理请求转发
+        // 明文 HTTP 代理请求转发（HTTPS 必须走 CONNECT 隧道，禁止降级明文）
         let target;
         try { target = new URL(req.url); } catch {
             res.writeHead(400);
             res.end('Bad Request');
             return;
         }
-        if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+        if (target.protocol !== 'http:') {
             res.writeHead(400);
             res.end('Unsupported Protocol');
+            return;
+        }
+        if (isBlockedHost(target.hostname)) {
+            res.writeHead(403);
+            res.end('Forbidden Target');
             return;
         }
         const method = String(req.method || '').toUpperCase();
@@ -179,7 +189,7 @@ function createSocksHttpBridge(socksUrl, options = {}) {
             res.end('Bad Request');
             return;
         }
-        const port = parseInt(target.port, 10) || (target.protocol === 'https:' ? 443 : 80);
+        const port = parseInt(target.port, 10) || 80;
         openSocks5Tunnel(socksCfg, target.hostname, port).then(({ socket: upstream, leftover }) => {
             track(upstream);
             const pathPart = stripCrlf(`${target.pathname || '/'}${target.search || ''}`);
@@ -216,6 +226,10 @@ function createSocksHttpBridge(socksUrl, options = {}) {
             clientSocket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
             return;
         }
+        if (isBlockedHost(dest.host)) {
+            clientSocket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+            return;
+        }
         openSocks5Tunnel(socksCfg, dest.host, dest.port).then(({ socket: upstream, leftover }) => {
             track(upstream);
             clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -238,6 +252,7 @@ function createSocksHttpBridge(socksUrl, options = {}) {
             resolve({
                 port,
                 httpProxyUrl: `http://127.0.0.1:${port}`,
+                authToken,
                 proxyAuthHeader: expectedAuthHeader,
                 close: () => new Promise(done => {
                     for (const s of activeSockets) {

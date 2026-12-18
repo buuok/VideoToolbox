@@ -13,14 +13,14 @@ const ytdlpService = require('./services/ytdlp');
 
 function sanitizeErrorMessage(raw) {
     return String(raw || '未知错误')
-        .replace(/([a-zA-Z0-9+.-]+:\/\/)([^:@/\s]+):([^@/\s]+)@/g, '$1***@')
+        .replace(/([a-zA-Z0-9+.-]+:\/\/)([^:@/\s]+(?::[^@/\s]+)?)@/g, '$1***@')
         .replace(/(Bearer\s+|Authorization[:=]\s*)[A-Za-z0-9._-]+/gi, '$1***');
 }
 
 async function routeApiCall(endpoint, data = {}) {
     switch (endpoint) {
         case 'health':
-            return { status: 'ok', app: 'VideoToolbox', version: '3.1.4' };
+            return { status: 'ok', app: 'VideoToolbox', version: '3.1.5' };
 
         case 'open-folder':
             return await settingsService.openFolder(data.path);
@@ -32,9 +32,14 @@ async function routeApiCall(endpoint, data = {}) {
             if (data.refresh_proxy) await ytdlpService.detectLocalProxy({ refresh: true });
             const netInfo = await ytdlpService.networkArgs(saved);
             const siteStatus = require('./services/siteLogin').status();
+            const maskedSavedProxy = saved.proxy && saved.proxy !== 'auto' && saved.proxy !== 'none'
+                ? ytdlpService.maskProxyUrl(saved.proxy)
+                : saved.proxy;
             return {
                 ...saved,
-                effective_proxy: netInfo.proxy || '',
+                proxy: maskedSavedProxy,
+                proxy_has_credentials: !!(saved.proxy && /:\/\/[^@\s]+@/.test(saved.proxy)),
+                effective_proxy: netInfo.proxy ? ytdlpService.maskProxyUrl(netInfo.proxy) : '',
                 effective_cookies: netInfo.cookies || '',
                 site_login: {
                     instagram: siteStatus.instagram,
@@ -81,6 +86,9 @@ async function routeApiCall(endpoint, data = {}) {
             const targetDir = (typeof data.dir === 'string' && data.dir.trim())
                 ? data.dir.trim()
                 : require('./services/outputRoot').defaultOutputRoot();
+            if (require('./services/mediaPaths').isUncOrDevicePath(targetDir)) {
+                return { ok: false, dir: '', free_bytes: -1, total_bytes: -1 };
+            }
             try {
                 let probeDir = targetDir;
                 while (probeDir && !fs.existsSync(probeDir)) {
@@ -416,7 +424,7 @@ async function routeApiCall(endpoint, data = {}) {
                             id: sub.id,
                             title: sub.title,
                             ok: false,
-                            error: err.message || String(err),
+                            error: ytdlpService.maskProxyUrl(err.message || String(err)),
                             new_entries: [],
                         });
                     }

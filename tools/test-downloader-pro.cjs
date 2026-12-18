@@ -657,7 +657,8 @@ const argOf = (a, k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : und
     const socksPort = fakeSocks.address().port;
 
     const bridge = await bridgeMod.createSocksHttpBridge(`socks5://127.0.0.1:${socksPort}`);
-    const tunneled = await new Promise((resolve, reject) => {
+    assert(bridge.authToken && bridge.proxyAuthHeader && bridge.proxyAuthHeader.startsWith('Basic '), 'SOCKS5→HTTP 桥默认必须开启随机令牌鉴权');
+    const unauthResp = await new Promise((resolve, reject) => {
         const c = net.connect({ host: '127.0.0.1', port: bridge.port }, () => {
             c.write(`CONNECT example.test:${targetPort} HTTP/1.1\r\nHost: example.test:${targetPort}\r\n\r\n`);
         });
@@ -666,10 +667,20 @@ const argOf = (a, k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : und
         c.on('end', () => resolve(raw));
         c.on('error', reject);
     });
-    assert(tunneled.includes('200 Connection Established') && tunneled.includes('HELLO_ARIA2_16X'), 'SOCKS5→HTTP 隧道应完整贯通数据');
+    assert(unauthResp.includes('407 Proxy Authentication Required'), '无 Proxy-Authorization 时应默认返回 407 拒绝访问');
+    const tunneled = await new Promise((resolve, reject) => {
+        const c = net.connect({ host: '127.0.0.1', port: bridge.port }, () => {
+            c.write(`CONNECT example.test:${targetPort} HTTP/1.1\r\nHost: example.test:${targetPort}\r\nProxy-Authorization: ${bridge.proxyAuthHeader}\r\n\r\n`);
+        });
+        let raw = '';
+        c.on('data', d => { raw += d.toString('utf8'); });
+        c.on('end', () => resolve(raw));
+        c.on('error', reject);
+    });
+    assert(tunneled.includes('200 Connection Established') && tunneled.includes('HELLO_ARIA2_16X'), 'SOCKS5→HTTP 隧道携带鉴权应完整贯通数据');
     await bridge.close();
 
-    // 验证 aria2c 在 SOCKS5 代理下也能自动桥接并启用 16 线程 + 64M 缓存 + geom 防拖尾 + dash,m3u8:native
+    // 验证 aria2c 在 SOCKS5 代理下也能自动桥接并启用 16 线程 + 64M 缓存 + geom 防拖尾 + dash,m3u8:native，且通过受限临时 --conf-path 传鉴权（命令行不泄露密码）
     const fakeAria2 = path.join(tmpDir, 'aria2c.exe');
     fs.writeFileSync(fakeAria2, 'stub');
     process.env.ARIA2C_PATH = fakeAria2;
@@ -684,7 +695,10 @@ const argOf = (a, k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : und
     const dlArgsStr = argOf(aArgs, '--downloader-args') || '';
     assert(aArgs.includes('dash,m3u8:native'), '应仅对 HTTP 直链走 aria2c、分片流走原生多线程');
     assert(dlArgsStr.includes('--disk-cache=64M') && dlArgsStr.includes('--stream-piece-selector=geom'), 'aria2c 应带 64M 写缓冲与 geom 防拖尾');
-    assert(/--all-proxy=http:\/\/127\.0\.0\.1:\d+/.test(dlArgsStr), 'SOCKS5 代理下应通过本地 HTTP 桥接给 aria2c');
+    const confMatch = dlArgsStr.match(/--conf-path="([^"]+)"/);
+    assert(confMatch && /vk-aria-[a-f0-9]+\.conf$/i.test(confMatch[1]), 'SOCKS5 代理下应通过本地受限 --conf-path 桥接给 aria2c');
+    assert(!dlArgsStr.includes('all-proxy-passwd') && !/@127\.0\.0\.1/.test(dlArgsStr), 'aria2c 命令行参数不得暴露代理认证凭据');
+    assert.strictEqual(fs.existsSync(confMatch[1]), false, '任务结束后临时 aria2c 代理配置文件应自动清理');
     delete process.env.ARIA2C_PATH;
     ytdlp._settingsOverride = { proxy: 'none', cookies_browser: '', cookies_file: '' };
     fakeSocks.close();

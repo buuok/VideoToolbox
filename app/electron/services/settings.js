@@ -71,29 +71,85 @@ function writeJSON(filePath, data) {
 }
 
 const DOWNLOAD_BROWSERS = ['firefox', 'chrome', 'edge', 'brave', 'chromium', 'opera', 'vivaldi'];
+const PROXY_ENC_PREFIX = 'VK_SAFE_PROXY_V1:';
+const ALLOWED_PROXY_SCHEMES = new Set(['http:', 'https:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:']);
 function getDownloadSettingsPath() { return path.join(getBackendDir(), 'download_settings.json'); }
+
+function parseStrictDownloadProxy(raw) {
+    const s = String(raw || '').trim();
+    if (!s || /[\s"'\\`<>|\r\n\0\x00-\x1f\x7f]/.test(s)) return null;
+    try {
+        const u = new URL(s);
+        if (!ALLOWED_PROXY_SCHEMES.has(u.protocol.toLowerCase()) || !u.hostname) return null;
+        if (u.port) {
+            const p = Number(u.port);
+            if (!Number.isInteger(p) || p < 1 || p > 65535) return null;
+        }
+        if ((u.pathname && u.pathname !== '/') || u.search || u.hash) return null;
+        return u.href.replace(/\/$/, '');
+    } catch { return null; }
+}
+
+function getSafeStorageForProxy() {
+    try {
+        const { safeStorage } = require('electron');
+        if (safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()) return safeStorage;
+    } catch { }
+    return null;
+}
 
 function normalizeDownloadSettings(data) {
     const proxyRaw = String(data?.proxy ?? 'none').trim();
     const proxy = proxyRaw === '' || proxyRaw === 'none' ? 'none'
         : proxyRaw === 'auto' ? 'auto'
-            : (/^(socks5h?|socks4a?|https?):\/\/[^\s]+$/i.test(proxyRaw) ? proxyRaw : 'none');
+            : (parseStrictDownloadProxy(proxyRaw) || 'none');
     const browser = String(data?.cookies_browser || '').trim().toLowerCase();
+    const cfRaw = String(data?.cookies_file || '').trim();
+    const safeCf = cfRaw && !require('./mediaPaths').isUncOrDevicePath(cfRaw) ? cfRaw : '';
     return {
         proxy,
         cookies_browser: DOWNLOAD_BROWSERS.includes(browser) ? browser : '',
-        cookies_file: String(data?.cookies_file || '').trim(),
+        cookies_file: safeCf,
     };
 }
 
 function loadDownloadSettings() {
     const raw = readJSON(getDownloadSettingsPath());
-    return normalizeDownloadSettings(raw || { proxy: 'none' });
+    if (!raw) return normalizeDownloadSettings({ proxy: 'none' });
+    let decrypted = '';
+    if (typeof raw.proxy_enc === 'string' && raw.proxy_enc.startsWith(PROXY_ENC_PREFIX)) {
+        const ss = getSafeStorageForProxy();
+        if (ss) {
+            try { decrypted = ss.decryptString(Buffer.from(raw.proxy_enc.slice(PROXY_ENC_PREFIX.length), 'base64')); } catch { }
+        }
+    }
+    const normalized = normalizeDownloadSettings(decrypted ? { ...raw, proxy: decrypted } : raw);
+    if (!raw.proxy_enc && /:\/\/[^@\s]+@/.test(normalized.proxy) && getSafeStorageForProxy()) {
+        try { saveDownloadSettings(normalized); } catch { }
+    }
+    return normalized;
 }
 
 function saveDownloadSettings(data) {
-    const next = normalizeDownloadSettings({ ...loadDownloadSettings(), ...(data || {}) });
-    writeJSON(getDownloadSettingsPath(), next);
+    const prev = loadDownloadSettings();
+    const incoming = { ...(data || {}) };
+    if (typeof incoming.proxy === 'string' && /:\/\/\*\*\*@/.test(incoming.proxy) && /:\/\/[^@\s]+@/.test(prev.proxy)) {
+        try {
+            const mu = new URL(incoming.proxy.replace('***@', ''));
+            const pu = new URL(prev.proxy);
+            if (mu.protocol === pu.protocol && mu.host === pu.host) incoming.proxy = prev.proxy;
+        } catch { }
+    }
+    const next = normalizeDownloadSettings({ ...prev, ...incoming });
+    const toDisk = { ...next };
+    const ss = getSafeStorageForProxy();
+    if (ss && /:\/\/[^@\s]+@/.test(next.proxy)) {
+        toDisk.proxy = '';
+        toDisk.proxy_enc = PROXY_ENC_PREFIX + ss.encryptString(next.proxy).toString('base64');
+    } else {
+        delete toDisk.proxy_enc;
+    }
+    writeJSON(getDownloadSettingsPath(), toDisk);
     return next;
 }
 
@@ -130,14 +186,21 @@ function saveDownloadSubscriptions(items) {
 }
 
 function openFolder(folderPath) {
-    if (!folderPath || typeof folderPath !== 'string' || !fs.existsSync(folderPath)) {
+    if (!folderPath || typeof folderPath !== 'string' || !folderPath.trim()) {
+        return Promise.reject(new Error('文件夹路径无效'));
+    }
+    const mp = require('./mediaPaths');
+    if (mp.isUncOrDevicePath(folderPath)) {
+        return Promise.reject(new Error('安全策略：拒绝打开网络共享（UNC）或设备路径'));
+    }
+    if (!fs.existsSync(folderPath)) {
         return Promise.reject(new Error(`文件夹不存在: ${folderPath}`));
     }
     let realTarget;
     try {
         realTarget = fs.realpathSync(folderPath);
-        if (!fs.statSync(realTarget).isDirectory()) {
-            return Promise.reject(new Error('安全策略：目标不是文件夹，已拒绝执行 openPath'));
+        if (mp.isUncOrDevicePath(realTarget) || !fs.statSync(realTarget).isDirectory()) {
+            return Promise.reject(new Error('安全策略：目标不是本地文件夹，已拒绝执行 openPath'));
         }
     } catch (err) {
         return Promise.reject(new Error('文件夹校验失败: ' + err.message));

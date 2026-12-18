@@ -50,5 +50,6 @@ const diagnosticPath=path.join(root,'startup-diagnostics.json'),warnings=[...dat
 let previousWarnings=[];try{previousWarnings=JSON.parse(fs.readFileSync(diagnosticPath,'utf8')).warnings||[];}catch(_){}
 fs.writeFileSync(diagnosticPath,JSON.stringify({platform:process.platform,arch:process.arch,electron:process.versions.electron,chrome:process.versions.chrome,edition:edition.mode,dataRoot:root,cacheRoot,safeMode,warnings},null,2));
 if(warnings.length&&JSON.stringify(warnings)!==JSON.stringify(previousWarnings)&&process.env.VIDEOKIT_RECOVERY_SMOKE!=='1')app.whenReady().then(()=>dialog.showMessageBox({type:'info',title:`${appDisplayName} 存储位置`,message:warnings.join('\n'),buttons:['知道了']}));
-if (process.env.VIDEOKIT_RECOVERY_SMOKE === '1') require('./recovery-smoke.cjs');
+const isPackagedAsar = app.isPackaged && fs.existsSync(path.join(process.resourcesPath || '', 'app.asar'));
+if (process.env.VIDEOKIT_RECOVERY_SMOKE === '1' && !isPackagedAsar) require('./recovery-smoke.cjs');
 require('./main.js');

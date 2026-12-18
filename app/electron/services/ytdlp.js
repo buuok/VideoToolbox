@@ -6,6 +6,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
+const crypto = require('crypto');
 
 // Electron app 可能尚未初始化，安全获取 resourcesPath
 function getVendorBase() {
@@ -109,8 +110,11 @@ function resolveYtDlp() {
         if (fs.existsSync(p)) return { cmd: p, args: [] };
     }
 
-    // 3.1 软件根目录的固定位置（如 <AppDir>\yt-dlp\yt-dlp.exe）：每次构建都是新文件夹，放这里不会丢。
-    if (process.platform === 'win32') {
+    // 3.1 非打包开发态：软件根目录的固定位置（打包态禁止向上 8 层遍历父目录，防 Downloads 等目录同名二进制劫持）
+    const isPackagedApp = (() => {
+        try { return !!(require('electron').app && require('electron').app.isPackaged); } catch { return false; }
+    })();
+    if (process.platform === 'win32' && !isPackagedApp) {
         try {
             // 开发构建在 ...\optimization\...\out\<时间戳>\ 下，根目录没有 VideoKit.exe，softwareRoot() 找不到它；
             // 所以再沿程序所在目录逐级向上找 yt-dlp 文件夹。
@@ -225,19 +229,44 @@ const AUTO_PROXY_PORTS = [
 ];
 let _proxyCache = { at: 0, value: null };
 
+const ALLOWED_PROXY_SCHEMES = new Set(['http:', 'https:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:']);
+
+/** 严格校验代理 URL：仅放行合法协议/主机/端口，拒绝空白、引号、反斜杠与控制字符（防 aria2c 参数注入） */
+function parseStrictProxyUrl(raw) {
+    const s = String(raw || '').trim();
+    if (!s || /[\s"'\\`<>|\r\n\0\x00-\x1f\x7f]/.test(s)) return null;
+    try {
+        const u = new URL(s);
+        if (!ALLOWED_PROXY_SCHEMES.has(u.protocol.toLowerCase())) return null;
+        if (!u.hostname || /[\s"'\\]/.test(u.hostname)) return null;
+        if (u.port) {
+            const p = Number(u.port);
+            if (!Number.isInteger(p) || p < 1 || p > 65535) return null;
+        }
+        // 拒绝路径/查询/哈希附加垃圾字符
+        if ((u.pathname && u.pathname !== '/') || u.search || u.hash) return null;
+        return u.href.replace(/\/$/, '');
+    } catch {
+        return null;
+    }
+}
+
 function normalizeWinSystemProxy(raw) {
     const s = String(raw || '').trim();
     if (!s) return null;
-    if (/^(https?|socks[45]h?):\/\//i.test(s)) return s;
+    if (/^(https?|socks[45]h?|socks4a):\/\//i.test(s)) return parseStrictProxyUrl(s);
     // 支持 Windows 分协议格式：http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:1080
     if (s.includes('=')) {
         const parts = Object.fromEntries(s.split(';').map(p => p.trim().split('=').map(x => x.trim())).filter(p => p.length === 2 && p[1]));
         if (parts.https) return normalizeWinSystemProxy(parts.https);
         if (parts.http) return normalizeWinSystemProxy(parts.http);
-        if (parts.socks) return /^socks/i.test(parts.socks) ? parts.socks : `socks5://${parts.socks}`;
+        if (parts.socks) {
+            const candidate = /^socks/i.test(parts.socks) ? parts.socks : `socks5://${parts.socks}`;
+            return parseStrictProxyUrl(candidate);
+        }
         return null;
     }
-    if (/^[a-zA-Z0-9._-]+:\d{2,5}$/.test(s)) return `http://${s}`;
+    if (/^[a-zA-Z0-9._-]+:\d{2,5}$/.test(s)) return parseStrictProxyUrl(`http://${s}`);
     return null;
 }
 
@@ -290,61 +319,99 @@ function loadDownloadSettings() {
 }
 
 /** 根据设置得出代理和登录参数 */
-// 软件内登录/导入保存的 IG/FB cookies：只对 IG/FB 链接生效
-function siteCookiesFile(urls) {
-    if (!urls || !urls.some(u => /^https?:\/\/([^/]+\.)?(instagram\.com|instagr\.am|facebook\.com|fb\.watch|fb\.com)(\/|$)/i.test(String(u)))) return null;
-    if (module.exports._siteCookiesOverride !== undefined) return module.exports._siteCookiesOverride;
+/** 精确判断 URL 主机名是否属于给定域名集合（避免正则被 ?/#/@ 绕过） */
+function isUrlHostIn(rawUrl, domains) {
     try {
-        const file = require('./siteLogin').cookiesFilePath();
-        return fs.existsSync(file) ? file : null;
+        const u = new URL(String(rawUrl || '').trim());
+        if (!/^https?:$/.test(u.protocol)) return false;
+        const h = u.hostname.toLowerCase().replace(/\.+$/, '');
+        return domains.some(d => h === d || h.endsWith('.' + d));
+    } catch { return false; }
+}
+
+/** 校验下载/解析目标为安全的外部 http(s) 链接，拒绝 file:// / 内网 / 回环 / 内嵌凭据（防 SSRF） */
+function assertSafeExternalHttpUrl(rawUrl) {
+    const s = String(rawUrl || '').trim();
+    let u;
+    try { u = new URL(s); } catch {
+        throw new Error('请输入有效的 http:// 或 https:// 视频链接');
+    }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+        throw new Error(`安全策略：仅支持 http/https 链接（拒绝协议 ${u.protocol}）`);
+    }
+    if (u.username || u.password) {
+        throw new Error('安全策略：拒绝包含账号密码凭据的视频链接');
+    }
+    if (getEmbedHelper().isPrivateOrLoopbackHost(u.hostname)) {
+        throw new Error('安全策略：禁止访问本机回环或局域网私有地址');
+    }
+    return u.href;
+}
+
+// 软件内登录/导入保存的 IG/FB cookies：只对 IG/FB 链接生效（支持加密 Cookie 按需解密到短期临时文件）
+const SITE_COOKIE_DOMAINS = ['instagram.com', 'instagr.am', 'facebook.com', 'fb.watch', 'fb.com'];
+function resolveManagedCookie(kind, urls, { forExecution = false } = {}) {
+    const isYtKind = kind === 'youtube';
+    const matched = urls && (isYtKind ? urls.some(u => isYoutube(String(u))) : urls.some(u => isUrlHostIn(u, SITE_COOKIE_DOMAINS)));
+    if (!matched) return null;
+    const overrideKey = isYtKind ? '_youtubeCookiesOverride' : '_siteCookiesOverride';
+    if (module.exports[overrideKey] !== undefined) {
+        return module.exports[overrideKey] ? { filePath: module.exports[overrideKey], cleanup: () => { } } : null;
+    }
+    try {
+        const sl = require('./siteLogin');
+        const basePath = isYtKind ? sl.youtubeCookiesFilePath() : sl.cookiesFilePath();
+        if (!sl.hasCookieStorage(basePath)) return null;
+        if (!forExecution) return { filePath: basePath, cleanup: () => { } };
+        return sl.materializeTempCookieFile(kind);
     } catch { return null; }
 }
 
-// 导入的 YouTube cookies：独立文件，只对 YouTube 链接生效，不与 IG/FB 混用
-function youtubeCookiesFile(urls) {
-    if (!urls || !urls.some(u => isYoutube(String(u)))) return null;
-    if (module.exports._youtubeCookiesOverride !== undefined) return module.exports._youtubeCookiesOverride;
-    try {
-        const file = require('./siteLogin').youtubeCookiesFilePath();
-        return fs.existsSync(file) ? file : null;
-    } catch { return null; }
-}
-
-async function networkArgs(settings = loadDownloadSettings(), urls = null) {
+async function networkArgs(settings = loadDownloadSettings(), urls = null, { forExecution = false } = {}) {
     const args = [];
+    const cleanups = [];
     let proxy = null;
     const envProxy = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.ALL_PROXY || process.env.all_proxy;
-    if (settings.proxy && settings.proxy !== 'auto' && settings.proxy !== 'none') proxy = settings.proxy;
-    else if (settings.proxy !== 'none' && !envProxy) proxy = await module.exports.detectLocalProxy();
+    if (settings.proxy && settings.proxy !== 'auto' && settings.proxy !== 'none') proxy = parseStrictProxyUrl(settings.proxy);
+    else if (settings.proxy !== 'none' && !envProxy) proxy = parseStrictProxyUrl(await module.exports.detectLocalProxy());
     if (proxy) args.push('--proxy', proxy);
     let cookies = null;
     // IG/FB 链接优先用已导入的 IG/FB Cookie；YouTube 链接优先用已导入的 YouTube Cookie；其次才是设置里的 cookies.txt 文件、浏览器
-    const siteFile = siteCookiesFile(urls);
-    const ytFile = !siteFile ? youtubeCookiesFile(urls) : null;
-    if (siteFile) {
+    const siteRes = resolveManagedCookie('site', urls, { forExecution });
+    const ytRes = !siteRes ? resolveManagedCookie('youtube', urls, { forExecution }) : null;
+    const mp = require('./mediaPaths');
+    if (siteRes) {
         cookies = '已导入的 Cookie';
-        args.push('--cookies', siteFile);
-    } else if (ytFile) {
+        args.push('--cookies', siteRes.filePath);
+        cleanups.push(siteRes.cleanup);
+    } else if (ytRes) {
         cookies = '已导入的 YouTube Cookie';
-        args.push('--cookies', ytFile);
-    } else if (settings.cookies_file && fs.existsSync(settings.cookies_file)) {
+        args.push('--cookies', ytRes.filePath);
+        cleanups.push(ytRes.cleanup);
+    } else if (settings.cookies_file && !mp.isUncOrDevicePath(settings.cookies_file) && fs.existsSync(settings.cookies_file)) {
         cookies = `文件 ${path.basename(settings.cookies_file)}`;
-        args.push('--cookies', settings.cookies_file);
+        args.push('--cookies', path.resolve(settings.cookies_file));
     } else if (settings.cookies_browser) {
         cookies = `${settings.cookies_browser} 浏览器`;
         args.push('--cookies-from-browser', settings.cookies_browser);
     }
-    return { args, proxy, cookies, settings };
+    return {
+        args,
+        proxy,
+        cookies,
+        settings,
+        cleanup: () => { for (const fn of cleanups) { try { fn(); } catch { } } },
+    };
 }
 
 const TRANSPORT_RE = /Failed to connect|Could not connect|timed? ?out|Connection (refused|reset|aborted)|getaddrinfo|Name or service not known|TransportError|ProxyError|SOCKS|Unable to download webpage/i;
 const LOGIN_RE = /login required|HTTP Error 401|Sign in to confirm|use --cookies|--cookies-from-browser|requires? (authentication|login)|private|Log in/i;
 const COOKIE_READ_RE = /Failed to decrypt|Could not copy .*cookie|could not find .* cookies database|DPAPI|cookie.*(locked|permission)/i;
 
-/** 把 yt-dlp 的英文报错翻成用户能操作的中文提示 */
+/** 脱敏所有协议 URL 中的认证凭据（覆盖 user:pass@ 与单 token@ 及 socks*） */
 function maskProxyUrl(rawProxy) {
     if (!rawProxy) return '';
-    return String(rawProxy).replace(/^([a-zA-Z0-9+.-]+:\/\/)([^:@/\s]+):([^@/\s]+)@/, '$1***@');
+    return String(rawProxy).replace(/([a-zA-Z0-9+.-]+:\/\/)([^:@/\s]+(?::[^@/\s]+)?)@/g, '$1***@');
 }
 
 function explainYtDlpError(stderr, net = {}) {
@@ -472,6 +539,17 @@ const TRACKING_QUERY_KEYS = new Set([
     's', 'ref_src', 'ref_url', 'share_id',
 ]);
 
+const GOOGLE_REDIRECT_HOST_RE = /^(?:www\.)?google\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})$/i;
+
+function isSafeUnwrappedCandidate(candidate) {
+    try {
+        const u = new URL(String(candidate || '').trim());
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+        if (u.username || u.password) return false;
+        return !getEmbedHelper().isPrivateOrLoopbackHost(u.hostname);
+    } catch { return false; }
+}
+
 /** 智能链接拆壳与清洗：自动补协议、拆解 FB/Google/YouTube 跳转包裹、转换 X 镜像站、清除追踪垃圾参数 */
 function unwrapAndCleanUrl(rawUrl) {
     let s = String(rawUrl || '').trim();
@@ -486,22 +564,30 @@ function unwrapAndCleanUrl(rawUrl) {
             const host = u.hostname.toLowerCase();
             // 1) 拆解 Facebook 外链跳转 l.facebook.com/l.php?u=...
             if (/^(l|lm)\.facebook\.com$/i.test(host) && u.pathname === '/l.php' && u.searchParams.get('u')) {
-                s = u.searchParams.get('u').trim();
+                const next = u.searchParams.get('u').trim();
+                if (!isSafeUnwrappedCandidate(next)) break;
+                s = next;
                 continue;
             }
             // 2) 拆解 YouTube 外链跳转与 attribution_link
             if (/(^|\.)youtube\.com$/i.test(host) && u.pathname === '/redirect' && u.searchParams.get('q')) {
-                s = u.searchParams.get('q').trim();
+                const next = u.searchParams.get('q').trim();
+                if (!isSafeUnwrappedCandidate(next)) break;
+                s = next;
                 continue;
             }
             if (/(^|\.)youtube\.com$/i.test(host) && u.pathname === '/attribution_link' && u.searchParams.get('u')) {
                 const inner = u.searchParams.get('u').trim();
-                s = inner.startsWith('/') ? `https://www.youtube.com${inner}` : inner;
+                const next = inner.startsWith('/') ? `https://www.youtube.com${inner}` : inner;
+                if (!isSafeUnwrappedCandidate(next)) break;
+                s = next;
                 continue;
             }
-            // 3) 拆解 Google 搜索跳转 google.com/url?q=...
-            if (/(^|\.)google\.[a-z.]+$/i.test(host) && u.pathname === '/url' && (u.searchParams.get('q') || u.searchParams.get('url'))) {
-                s = (u.searchParams.get('q') || u.searchParams.get('url')).trim();
+            // 3) 拆解 Google 搜索跳转 google.com/url?q=...（仅限合法 Google 官方域）
+            if (GOOGLE_REDIRECT_HOST_RE.test(host) && u.pathname === '/url' && (u.searchParams.get('q') || u.searchParams.get('url'))) {
+                const next = (u.searchParams.get('q') || u.searchParams.get('url')).trim();
+                if (!isSafeUnwrappedCandidate(next)) break;
+                s = next;
                 continue;
             }
             // 4) 转换第三方 X/Twitter 嵌入镜像域到官方 x.com，避免解析器识别失败
@@ -727,12 +813,12 @@ function spawnYtDlp(userArgs, { onData, timeout = 600000, label = '', input, sig
         proc.stdout.on('data', d => {
             const text = d.toString();
             stdout += text;
-            if (onData) onData(text);
+            if (onData) onData(text, 'stdout');
         });
         proc.stderr.on('data', d => {
             const text = d.toString();
             stderr += text;
-            if (onData) onData(text);
+            if (onData) onData(text, 'stderr');
         });
         proc.on('close', (code, termination) => {
             signal?.removeEventListener('abort', stop);
@@ -751,7 +837,7 @@ function spawnYtDlp(userArgs, { onData, timeout = 600000, label = '', input, sig
             const installHint = process.platform === 'darwin'
                 ? 'brew install yt-dlp'
                 : process.platform === 'win32'
-                    ? '请从 https://github.com/yt-dlp/yt-dlp/releases 下载 yt-dlp.exe，放到软件根目录的 yt-dlp 文件夹（如 D:\\VideoKit-Setup-4.4.37\\yt-dlp\\yt-dlp.exe）'
+                    ? '请从 https://github.com/yt-dlp/yt-dlp/releases 下载 yt-dlp.exe，放到软件根目录的 yt-dlp 文件夹（如 <软件目录>\\yt-dlp\\yt-dlp.exe）'
                     : 'sudo apt install yt-dlp';
             const err = new Error(`yt-dlp 未安装或无法找到 (${ytdlpCmd})。${installHint}`);
             err.notInstalled = true;
@@ -775,7 +861,7 @@ async function runYoutube(url, args, opts, netInfo) {
     const sort = args.indexOf('-S');
     const merge = args.indexOf('--merge-output-format');
     if (sort >= 0 && merge >= 0 && args[merge + 1] === 'mp4') args[sort + 1] += ',acodec:aac';
-    const profile = JSON.stringify(netInfo.args);
+    const profile = JSON.stringify({ proxy: netInfo.proxy || '', cookies: netInfo.cookies || '' });
     const analyzing = args.includes('--dump-json');
     const dd = args.lastIndexOf('--');
     const cached = !analyzing && opts.reuseAnalyzed && dd >= 0 ? analyzed.get(url) : null;
@@ -867,7 +953,7 @@ async function runYoutube(url, args, opts, netInfo) {
                 wrapped.stderr = msg;
                 throw wrapped;
             }
-            err.message = err.message.replace(/https?:\/\/\S+/gi, '[链接]');
+            err.message = maskProxyUrl(err.message).replace(/(?:https?|socks[45]h?):\/\/\S+/gi, '[链接]');
             throw err;
         }
     }
@@ -879,64 +965,69 @@ async function runWithNetwork(userArgs, opts = {}) {
     const urls = dd >= 0 ? userArgs.slice(dd + 1) : [];
     const url = urls.length === 1 ? urls[0] : null;
     const fb = facebookUrl(url);
-    const netInfo = await networkArgs(loadDownloadSettings(), urls);
-    if (isYoutube(url)) return runYoutube(url, userArgs, opts, netInfo);
-    const analyzing = userArgs.includes('--dump-json');
-    const cached = (fb || opts.reuseAnalyzed) ? analyzed.get(url) : null;
-    const profile = JSON.stringify(netInfo.args);
-    if (!analyzing && cached && cached.expires > Date.now() && (!cached.route?.profile || cached.route.profile === profile)) {
-        const route = cached.route.isPublic ? publicRoute(netInfo) : netInfo;
-        const args = cached.route.direct ? route.args.slice(2) : route.args;
-        try {
-            return await spawnYtDlp([...args, ...userArgs.slice(0, dd), '--load-info-json', '-'],
-                { ...opts, input: cached.json, label: '(复用已解析格式)' });
-        } catch (e) {
-            analyzed.delete(url);
-            if (e.notInstalled || opts.signal?.aborted || /No space left|Permission denied|unable to open for writing/i.test(e.stderr)) throw e;
-            // 临时地址到期，重新从原帖解析。
-        }
-    }
-    if (analyzing && fb) analyzed.delete(url);
-    // 小组帖登录版与公开版的媒体字段不同。先试公开原帖，私密帖仍按用户设置登录。
-    const routes = [netInfo];
-    if (fb && netInfo.cookies && FB_POST.test(fb.pathname)) routes.unshift(publicRoute(netInfo));
-    let last;
-    for (let i = 0; i < routes.length; i++) {
-        const route = routes[i];
-        try {
-            const result = await spawnYtDlp([...route.args, ...userArgs], opts);
-            result.route = { profile, isPublic: !route.cookies, direct: !!netInfo.proxy && !route.proxy };
-            return result;
-        } catch (e) {
-            if (e.notInstalled || opts.signal?.aborted) throw e;
-            const msg = e.stderr || '';
-            const missing = fb && FB_MISSING.test(msg);
-            const denied = /HTTP Error 40[13]|only available for registered users/i.test(msg) || LOGIN_RE.test(msg);
-            if (TRANSPORT_RE.test(msg)) _proxyCache = { at: 0, value: null };
-            last = e;
-            if (!missing && !denied && !TRANSPORT_RE.test(msg) && !COOKIE_READ_RE.test(msg)) break;
-            if (i + 1 < routes.length) continue;
-            if (fb && route.cookies && routes.length === 1 && (missing || COOKIE_READ_RE.test(msg))) {
-                routes.push(publicRoute(route));
-                continue;
-            }
-            if (route.proxy && netInfo.settings.proxy === 'auto' && (TRANSPORT_RE.test(msg) || (route.cookies && denied && !missing))) {
-                routes.push({ ...route, proxy: null, args: route.args.slice(2) });
-                continue;
-            }
-            if (missing && !/requires? authentication|only available for registered users/i.test(msg)) {
-                throw new Error('Facebook 没有返回可下载的视频。请确认原帖仍能播放，小组视频请使用完整帖子链接。');
-            }
-            const hint = explainYtDlpError(msg, route);
-            if (hint) {
-                const wrapped = new Error(hint);
-                wrapped.stderr = msg;
-                throw wrapped;
+    const netInfo = await networkArgs(loadDownloadSettings(), urls, { forExecution: true });
+    try {
+        if (isYoutube(url)) return await runYoutube(url, userArgs, opts, netInfo);
+        const analyzing = userArgs.includes('--dump-json');
+        const cached = (fb || opts.reuseAnalyzed) ? analyzed.get(url) : null;
+        // 缓存 profile 不含每次随机临时 Cookie 路径，改为稳定标识
+        const profile = JSON.stringify({ proxy: netInfo.proxy || '', cookies: netInfo.cookies || '' });
+        if (!analyzing && cached && cached.expires > Date.now() && (!cached.route?.profile || cached.route.profile === profile)) {
+            const route = cached.route.isPublic ? publicRoute(netInfo) : netInfo;
+            const args = cached.route.direct ? route.args.slice(2) : route.args;
+            try {
+                return await spawnYtDlp([...args, ...userArgs.slice(0, dd), '--load-info-json', '-'],
+                    { ...opts, input: cached.json, label: '(复用已解析格式)' });
+            } catch (e) {
+                analyzed.delete(url);
+                if (e.notInstalled || opts.signal?.aborted || /No space left|Permission denied|unable to open for writing/i.test(e.stderr)) throw e;
+                // 临时地址到期，重新从原帖解析。
             }
         }
+        if (analyzing && fb) analyzed.delete(url);
+        // 小组帖登录版与公开版的媒体字段不同。先试公开原帖，私密帖仍按用户设置登录。
+        const routes = [netInfo];
+        if (fb && netInfo.cookies && FB_POST.test(fb.pathname)) routes.unshift(publicRoute(netInfo));
+        let last;
+        for (let i = 0; i < routes.length; i++) {
+            const route = routes[i];
+            try {
+                const result = await spawnYtDlp([...route.args, ...userArgs], opts);
+                result.route = { profile, isPublic: !route.cookies, direct: !!netInfo.proxy && !route.proxy };
+                return result;
+            } catch (e) {
+                if (e.notInstalled || opts.signal?.aborted) throw e;
+                const msg = e.stderr || '';
+                const missing = fb && FB_MISSING.test(msg);
+                const denied = /HTTP Error 40[13]|only available for registered users/i.test(msg) || LOGIN_RE.test(msg);
+                if (TRANSPORT_RE.test(msg)) _proxyCache = { at: 0, value: null };
+                last = e;
+                if (!missing && !denied && !TRANSPORT_RE.test(msg) && !COOKIE_READ_RE.test(msg)) break;
+                if (i + 1 < routes.length) continue;
+                if (fb && route.cookies && routes.length === 1 && (missing || COOKIE_READ_RE.test(msg))) {
+                    routes.push(publicRoute(route));
+                    continue;
+                }
+                if (route.proxy && netInfo.settings.proxy === 'auto' && (TRANSPORT_RE.test(msg) || (route.cookies && denied && !missing))) {
+                    routes.push({ ...route, proxy: null, args: route.args.slice(2) });
+                    continue;
+                }
+                if (missing && !/requires? authentication|only available for registered users/i.test(msg)) {
+                    throw new Error('Facebook 没有返回可下载的视频。请确认原帖仍能播放，小组视频请使用完整帖子链接。');
+                }
+                const hint = explainYtDlpError(msg, route);
+                if (hint) {
+                    const wrapped = new Error(hint);
+                    wrapped.stderr = msg;
+                    throw wrapped;
+                }
+            }
+        }
+        if (last?.message) last.message = maskProxyUrl(last.message).replace(/(?:https?|socks[45]h?):\/\/\S+/gi, '[链接]');
+        throw last;
+    } finally {
+        netInfo.cleanup?.();
     }
-    if (last?.message) last.message = last.message.replace(/https?:\/\/\S+/gi, '[链接]');
-    throw last;
 }
 
 function runYtDlp(userArgs, timeout = 600000) {
@@ -1289,7 +1380,9 @@ async function tryInstagramAnonymousEmbed(rawUrl) {
 async function analyzeVideo(url, options = {}) {
     const maxEntries = options.maxEntries !== undefined ? Math.max(0, parseInt(options.maxEntries, 10) || 0) : 50;
     let targetUrl = normalizeAnalyzeUrl(url, { singleOnly: !!options.singleOnly });
+    targetUrl = assertSafeExternalHttpUrl(targetUrl);
     targetUrl = await resolveFbShareIfNeeded(targetUrl, !!options.clientFallback);
+    targetUrl = assertSafeExternalHttpUrl(targetUrl);
     const singleVideoUrl = options.singleOnly ? '' : extractSingleVideoUrl(targetUrl);
     const safeReferer = /^https?:\/\/[^\s]+$/i.test(String(options.referer || '').trim()) ? String(options.referer).trim() : '';
     const buildArgs = (extra = []) => {
@@ -1519,11 +1612,14 @@ function namingOutputArgs(outputDir, naming = 'title_id', { autoUploaderDir = fa
 /** 读取已下载文件的真实时长（用于 Instagram 等解析阶段不返回时长的站点） */
 function probeMediaDuration(filepath) {
     try {
+        const mp = require('./mediaPaths');
+        if (!filepath || mp.isUncOrDevicePath(filepath)) return 0;
+        const resolved = path.resolve(filepath);
         const ffmpegDir = resolveFfmpegLocation();
         if (!ffmpegDir) return 0;
         const ffprobeExe = path.join(ffmpegDir, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
         if (!fs.existsSync(ffprobeExe)) return 0;
-        const r = require('child_process').spawnSync(ffprobeExe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', filepath], { encoding: 'utf8', timeout: 8000, windowsHide: true });
+        const r = require('child_process').spawnSync(ffprobeExe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', '-i', resolved], { encoding: 'utf8', timeout: 8000, windowsHide: true });
         const sec = parseFloat(String(r.stdout || '').trim());
         return Number.isFinite(sec) && sec > 0 ? Math.round(sec * 10) / 10 : 0;
     } catch {
@@ -1534,33 +1630,36 @@ function probeMediaDuration(filepath) {
 /** 强兼容模式后检：仅当实际下载的 MP4 视频/音轨非 H.264/AAC（如 4K VP9/AV1/Opus）时自动转成 100% 通用 H.264+AAC MP4 */
 function ensureCompatibleMp4(filepath, emit) {
     return new Promise(resolve => {
-        if (!filepath || !/\.mp4$/i.test(filepath) || !fs.existsSync(filepath)) return resolve({ converted: false, filepath });
+        const mp = require('./mediaPaths');
+        if (!filepath || mp.isUncOrDevicePath(filepath) || !/\.mp4$/i.test(filepath)) return resolve({ converted: false, filepath });
+        const safeFile = path.resolve(filepath);
+        if (!fs.existsSync(safeFile)) return resolve({ converted: false, filepath: safeFile });
         const ffmpegDir = resolveFfmpegLocation();
-        if (!ffmpegDir) return resolve({ converted: false, filepath });
+        if (!ffmpegDir) return resolve({ converted: false, filepath: safeFile });
         const ffprobeExe = path.join(ffmpegDir, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
         const ffmpegExe = path.join(ffmpegDir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
-        if (!fs.existsSync(ffprobeExe) || !fs.existsSync(ffmpegExe)) return resolve({ converted: false, filepath });
+        if (!fs.existsSync(ffprobeExe) || !fs.existsSync(ffmpegExe)) return resolve({ converted: false, filepath: safeFile });
 
         const probe = spawn(ffprobeExe, [
             '-v', 'error', '-show_entries', 'stream=codec_type,codec_name,pix_fmt,bit_rate:format=duration,bit_rate',
-            '-of', 'json', filepath,
+            '-of', 'json', '-i', safeFile,
         ], { windowsHide: true, timeout: 15000 });
         let out = '';
         probe.stdout?.on('data', d => { out += d.toString(); });
-        probe.on('error', () => resolve({ converted: false, filepath }));
+        probe.on('error', () => resolve({ converted: false, filepath: safeFile }));
         probe.on('close', code => {
-            if (code !== 0) return resolve({ converted: false, filepath });
+            if (code !== 0) return resolve({ converted: false, filepath: safeFile });
             let streams = [];
             let format = {};
-            try { const parsed = JSON.parse(out); streams = parsed.streams || []; format = parsed.format || {}; } catch { return resolve({ converted: false, filepath }); }
+            try { const parsed = JSON.parse(out); streams = parsed.streams || []; format = parsed.format || {}; } catch { return resolve({ converted: false, filepath: safeFile }); }
             const v = streams.find(s => s.codec_type === 'video' && s.codec_name !== 'mjpeg' && s.codec_name !== 'png');
             const a = streams.find(s => s.codec_type === 'audio');
             const vOk = !v || (v.codec_name === 'h264' && (!v.pix_fmt || /yuv420p/i.test(v.pix_fmt)));
             const aOk = !a || a.codec_name === 'aac';
-            if (vOk && aOk) return resolve({ converted: false, filepath });
+            if (vOk && aOk) return resolve({ converted: false, filepath: safeFile });
 
             // 体积优先：H.264 码率封顶为原片视频码率的 85%（实测 VP9→H.264 不封顶会变成原片 1.8~2.3 倍）
-            const srcSize = (() => { try { return fs.statSync(filepath).size; } catch { return 0; } })();
+            const srcSize = (() => { try { return fs.statSync(safeFile).size; } catch { return 0; } })();
             const dur = Number(format.duration) || 0;
             const audioBps = Number(a?.bit_rate) || 0;
             let videoBps = Number(v?.bit_rate) || 0;
@@ -1568,12 +1667,12 @@ function ensureCompatibleMp4(filepath, emit) {
             if (!videoBps && dur > 0 && srcSize > 0) videoBps = Math.max(0, Math.round((srcSize * 8) / dur) - audioBps);
             const capK = videoBps > 50000 ? Math.max(300, Math.round((videoBps / 1000) * 0.85)) : 0;
 
-            const tmpOut = filepath.replace(/\.mp4$/i, '.__compat__.mp4');
+            const tmpOut = safeFile.replace(/\.mp4$/i, '.__compat__.mp4');
             if (typeof emit === 'function') {
                 emit({ stage: 'postprocessing', percent: 97, message: '检测到非通用编码（如 AV1/VP9/Opus），正转为手机/微信 100% 兼容 H.264+AAC（体积不超过原视频）…' });
             }
             const args = [
-                '-y', '-i', filepath,
+                '-y', '-i', safeFile,
                 '-c:v', vOk ? 'copy' : 'libx264',
                 ...(vOk ? [] : [
                     '-preset', 'medium', '-crf', '23',
@@ -1587,17 +1686,17 @@ function ensureCompatibleMp4(filepath, emit) {
                 tmpOut,
             ];
             const conv = spawn(ffmpegExe, args, { windowsHide: true, timeout: 1800000 });
-            conv.on('error', () => { try { fs.unlinkSync(tmpOut); } catch { } resolve({ converted: false, filepath }); });
+            conv.on('error', () => { try { fs.unlinkSync(tmpOut); } catch { } resolve({ converted: false, filepath: safeFile }); });
             conv.on('close', c => {
                 if (c === 0 && fs.existsSync(tmpOut) && fs.statSync(tmpOut).size > 1024) {
                     try {
-                        fs.unlinkSync(filepath);
-                        fs.renameSync(tmpOut, filepath);
-                        return resolve({ converted: true, filepath });
+                        fs.unlinkSync(safeFile);
+                        fs.renameSync(tmpOut, safeFile);
+                        return resolve({ converted: true, filepath: safeFile });
                     } catch { }
                 }
                 try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch { }
-                resolve({ converted: false, filepath });
+                resolve({ converted: false, filepath: safeFile });
             });
         });
     });
@@ -1605,10 +1704,11 @@ function ensureCompatibleMp4(filepath, emit) {
 
 /** 安全清理下载目录（含 1 层子目录）中残留的 .part / .ytdl / .temp.* 碎片文件（跳过 5 秒内刚修改的活跃文件） */
 function cleanDownloadTempFiles(outputDir = '') {
+    const mp = require('./mediaPaths');
     const dir = (typeof outputDir === 'string' && outputDir.trim())
         ? outputDir.trim()
         : require('./outputRoot').defaultOutputRoot();
-    if (!fs.existsSync(dir)) return { removed_count: 0, freed_bytes: 0, dir };
+    if (mp.isUncOrDevicePath(dir) || !fs.existsSync(dir)) return { removed_count: 0, freed_bytes: 0, dir };
     const tempRe = /\.(?:part|ytdl|part-Frag\d+|temp\.(?:mp4|mkv|webm|m4a|mp3))$/i;
     const now = Date.now();
     let removedCount = 0;
@@ -1738,7 +1838,9 @@ function listSrtFilesInDir(dir) {
 async function downloadTask(url, options = {}) {
     if (typeof url !== 'string' || !url.trim()) throw new Error('缺少视频链接');
     let cleanUrl = normalizeAnalyzeUrl(url, { singleOnly: true });
+    cleanUrl = assertSafeExternalHttpUrl(cleanUrl);
     cleanUrl = await resolveFbShareIfNeeded(cleanUrl, true);
+    cleanUrl = assertSafeExternalHttpUrl(cleanUrl);
     const {
         outputDir = require('./outputRoot').defaultOutputRoot(),
         audioOnly = false,
@@ -1773,8 +1875,10 @@ async function downloadTask(url, options = {}) {
         onProgress = null,
     } = options;
 
+    const mp = require('./mediaPaths');
+    const safeBaseOutputDir = mp.assertSafeLocalPath(outputDir, '输出目录');
     const safeSubFolder = sanitizeSubfolderName(subFolder);
-    const effectiveOutputDir = safeSubFolder ? path.join(outputDir, safeSubFolder) : outputDir;
+    const effectiveOutputDir = safeSubFolder ? path.join(safeBaseOutputDir, safeSubFolder) : safeBaseOutputDir;
     fs.mkdirSync(effectiveOutputDir, { recursive: true });
 
     // 下载前轻量检查目标盘剩余空间（低于 300 MB 提前拦截，防下到一半爆盘）
@@ -1801,25 +1905,46 @@ async function downloadTask(url, options = {}) {
     const isSplitChapters = !subtitleOnly && !isSectionCut && !isLiveMode && !!splitChapters;
     const aria2Exe = useAria2 && !subtitleOnly && !isSectionCut && !isSplitChapters && !isLiveMode ? resolveAria2c() : '';
     const netPreview = aria2Exe ? await networkArgs(loadDownloadSettings(), [cleanUrl]) : null;
-    // 直连或 HTTP/HTTPS 代理直接启用 aria2c 16 线程；若用户配置了 SOCKS5 代理，自动启动零依赖本地 HTTP→SOCKS5 隧道桥让 aria2c 同样满血 16 线程加速！
+    // 直连或 HTTP/HTTPS 代理直接启用 aria2c 16 线程；若用户配置了 SOCKS5 代理，自动启动带会话鉴权的本地 HTTP→SOCKS5 隧道桥
+    // 含认证凭据的代理通过临时受限配置文件 --conf-path 传给 aria2c，杜绝命令行泄露与参数注入
     let ariaBridge = null;
     let ariaHttpProxy = '';
+    let ariaConfPath = '';
+    const writeAriaProxyConf = (proxyOrigin, user, pass) => {
+        const cleanOrigin = parseStrictProxyUrl(proxyOrigin);
+        if (!cleanOrigin) return '';
+        const stripLine = (v) => String(v || '').replace(/[\r\n\0]+/g, '');
+        const lines = [`all-proxy=${stripLine(cleanOrigin)}`];
+        if (user) lines.push(`all-proxy-user=${stripLine(user)}`);
+        if (pass) lines.push(`all-proxy-passwd=${stripLine(pass)}`);
+        const fp = path.join(os.tmpdir(), `vk-aria-${crypto.randomBytes(12).toString('hex')}.conf`);
+        fs.writeFileSync(fp, lines.join('\n') + '\n', { encoding: 'utf8', mode: 0o600 });
+        return fp;
+    };
     if (aria2Exe) {
-        const p = netPreview?.proxy || '';
+        const p = parseStrictProxyUrl(netPreview?.proxy || '') || '';
         if (!p) {
             ariaHttpProxy = '';
         } else if (/^https?:\/\//i.test(p)) {
-            ariaHttpProxy = p;
+            const pu = new URL(p);
+            if (pu.username || pu.password) {
+                const originOnly = `${pu.protocol}//${pu.host}`;
+                ariaConfPath = writeAriaProxyConf(originOnly, decodeURIComponent(pu.username), decodeURIComponent(pu.password));
+                ariaHttpProxy = originOnly;
+            } else {
+                ariaHttpProxy = p;
+            }
         } else if (/^socks5h?:\/\//i.test(p)) {
             try {
-                ariaBridge = await require('./socksHttpBridge').createSocksHttpBridge(p);
+                ariaBridge = await require('./socksHttpBridge').createSocksHttpBridge(p, { requireAuth: true });
+                ariaConfPath = writeAriaProxyConf(ariaBridge.httpProxyUrl, 'vk', ariaBridge.authToken);
                 ariaHttpProxy = ariaBridge.httpProxyUrl;
             } catch {
                 ariaBridge = null;
             }
         }
     }
-    const canUseAria2 = !!aria2Exe && (!netPreview?.proxy || !!ariaHttpProxy);
+    const canUseAria2 = !!aria2Exe && (!netPreview?.proxy || !!ariaHttpProxy || !!ariaConfPath);
     const useUploaderSubdir = !!autoUploaderDir && !safeSubFolder && !isSplitChapters;
     const sponsorArgs = subtitleOnly ? [] : buildSponsorBlockArgs(sponsorBlock, isYt);
 
@@ -1878,13 +2003,19 @@ async function downloadTask(url, options = {}) {
         if (safeRate && !withAria2) list.push('--limit-rate', safeRate);
 
         if (withAria2 && aria2Exe) {
-            const ariaProxy = ariaHttpProxy ? ` --all-proxy=${ariaHttpProxy}` : '';
+            let ariaProxyArg = '';
+            if (ariaConfPath) {
+                const safeConf = ariaConfPath.replace(/\\/g, '/').replace(/"/g, '');
+                ariaProxyArg = ` --conf-path="${safeConf}"`;
+            } else if (ariaHttpProxy && /^https?:\/\/[A-Za-z0-9._:\-\[\]]+$/.test(ariaHttpProxy)) {
+                ariaProxyArg = ` --all-proxy=${ariaHttpProxy}`;
+            }
             const ariaRate = safeRate ? ` --max-overall-download-limit=${safeRate}` : '';
             list.push(
                 '--downloader', aria2Exe,
                 '--downloader', 'dash,m3u8:native',
                 '--downloader-args',
-                `aria2c:-x 16 -s 16 -k 1M --min-split-size=1M --disk-cache=64M --file-allocation=none --stream-piece-selector=geom --connect-timeout=15 --timeout=30 --max-tries=5 --retry-wait=1 --summary-interval=1 --console-log-level=notice${ariaProxy}${ariaRate}`
+                `aria2c:-x 16 -s 16 -k 1M --min-split-size=1M --disk-cache=64M --file-allocation=none --stream-piece-selector=geom --connect-timeout=15 --timeout=30 --max-tries=5 --retry-wait=1 --summary-interval=1 --console-log-level=notice${ariaProxyArg}${ariaRate}`
             );
         }
 
@@ -1922,7 +2053,20 @@ async function downloadTask(url, options = {}) {
 
     const beforeSrts = subtitleOnly ? listSrtFilesInDir(effectiveOutputDir) : null;
     const writtenSubFiles = [];
-    let lineBuffer = '';
+    const SUBTITLE_EXT_RE = /\.(?:srt|vtt|ass|ttml|lrc|srv\d|json3)$/i;
+    const resolveSafeOutputCandidate = (rawPath) => {
+        if (typeof rawPath !== 'string' || !rawPath.trim()) return '';
+        const cleaned = rawPath.trim();
+        if (mp.isUncOrDevicePath(cleaned)) return '';
+        const resolved = path.isAbsolute(cleaned) ? path.resolve(cleaned) : path.resolve(effectiveOutputDir, cleaned);
+        if (!mp.isPathInsideDir(resolved, effectiveOutputDir)) return '';
+        if (fs.existsSync(resolved)) {
+            try { return mp.assertRealPathInsideDir(resolved, effectiveOutputDir, { rejectSymlink: true }); } catch { return ''; }
+        }
+        return resolved;
+    };
+    let stdoutBuffer = '';
+    let stderrBuffer = '';
     let detectedFile = '';
     let lastDestination = '';
     let lastStage = 'starting';
@@ -1933,7 +2077,7 @@ async function downloadTask(url, options = {}) {
         }
     };
 
-    const handleLine = line => {
+    const handleLine = (line, streamName = 'stdout') => {
         if (/has already been recorded in the archive/i.test(line)) {
             archiveSkipped = true;
             lastStage = 'already';
@@ -1942,8 +2086,15 @@ async function downloadTask(url, options = {}) {
         }
         const parsed = parseProgressLine(line);
         if (!parsed) return;
+        // 安全边界：文件路径类标记仅信任 stdout 且必须严格落在 effectiveOutputDir 之内（阻断 stderr 注入越界读写删）
+        if (parsed.filepath) {
+            if (streamName !== 'stdout') return;
+            const safeFp = resolveSafeOutputCandidate(parsed.filepath);
+            if (!safeFp) return;
+            parsed.filepath = safeFp;
+        }
         if (parsed.stage === 'subtitle_file' && parsed.filepath) {
-            writtenSubFiles.push(parsed.filepath);
+            if (SUBTITLE_EXT_RE.test(parsed.filepath)) writtenSubFiles.push(parsed.filepath);
             emit({ stage: 'postprocessing', percent: 75, message: parsed.message });
             return;
         }
@@ -1966,20 +2117,29 @@ async function downloadTask(url, options = {}) {
     const canReuseParsed = !subtitleOnly && !isLiveMode && !sponsorArgs.length && !safeReferer;
     let activeTargetUrl = cleanUrl;
     const runOnce = async (runOpts) => {
-        lineBuffer = '';
+        stdoutBuffer = '';
+        stderrBuffer = '';
         await runWithNetwork([...buildTaskArgs(runOpts), '--', activeTargetUrl], {
             timeout: 3600000,
             signal: controller.signal,
             reuseAnalyzed: canReuseParsed && !runOpts.clientFallbackTier && activeTargetUrl === cleanUrl,
             label: `(task ${jobId || 'single'})`,
-            onData: chunk => {
-                lineBuffer += String(chunk || '');
-                const parts = lineBuffer.split(/\r?\n|\r/);
-                lineBuffer = parts.pop() || '';
-                for (const line of parts) handleLine(line);
+            onData: (chunk, streamName = 'stdout') => {
+                if (streamName === 'stderr') {
+                    stderrBuffer += String(chunk || '');
+                    const parts = stderrBuffer.split(/\r?\n|\r/);
+                    stderrBuffer = parts.pop() || '';
+                    for (const line of parts) handleLine(line, 'stderr');
+                } else {
+                    stdoutBuffer += String(chunk || '');
+                    const parts = stdoutBuffer.split(/\r?\n|\r/);
+                    stdoutBuffer = parts.pop() || '';
+                    for (const line of parts) handleLine(line, 'stdout');
+                }
             },
         });
-        if (lineBuffer.trim()) handleLine(lineBuffer);
+        if (stdoutBuffer.trim()) handleLine(stdoutBuffer, 'stdout');
+        if (stderrBuffer.trim()) handleLine(stderrBuffer, 'stderr');
     };
 
     let subtitleSkipped = false;
@@ -2126,9 +2286,12 @@ async function downloadTask(url, options = {}) {
                 if (!beforeSrts.has(f)) createdSrts.push(f);
             }
             for (const rawSub of writtenSubFiles) {
-                const asSrt = rawSub.replace(/\.(vtt|ttml|srv\d|json3|ass|lrc)$/i, '.srt');
-                if (fs.existsSync(asSrt) && !createdSrts.includes(asSrt)) createdSrts.push(asSrt);
-                else if (fs.existsSync(rawSub) && !createdSrts.includes(rawSub)) createdSrts.push(rawSub);
+                const safeRaw = resolveSafeOutputCandidate(rawSub);
+                if (!safeRaw || !SUBTITLE_EXT_RE.test(safeRaw)) continue;
+                const asSrt = safeRaw.replace(/\.(vtt|ttml|srv\d|json3|ass|lrc)$/i, '.srt');
+                const safeAsSrt = resolveSafeOutputCandidate(asSrt);
+                if (safeAsSrt && fs.existsSync(safeAsSrt) && !createdSrts.includes(safeAsSrt)) createdSrts.push(safeAsSrt);
+                else if (fs.existsSync(safeRaw) && !createdSrts.includes(safeRaw)) createdSrts.push(safeRaw);
             }
             if (!createdSrts.length) {
                 throw new Error('该视频没有找到对应语言的字幕（可切换为「全部可用语言」或「中英双语」重试）。');
@@ -2137,15 +2300,19 @@ async function downloadTask(url, options = {}) {
             if (subOnlyFormat === 'srt_txt' || subOnlyFormat === 'txt') {
                 for (const srtPath of createdSrts) {
                     try {
-                        const rawText = fs.readFileSync(srtPath, 'utf8');
+                        const safeSrt = resolveSafeOutputCandidate(srtPath);
+                        if (!safeSrt || !SUBTITLE_EXT_RE.test(safeSrt)) continue;
+                        const rawText = fs.readFileSync(safeSrt, 'utf8');
                         const plain = srtToPlainText(rawText);
                         if (plain.trim()) {
-                            const txtPath = srtPath.replace(/\.[^.\\/]+$/, '.txt');
-                            fs.writeFileSync(txtPath, plain, 'utf8');
-                            generatedTxts.push(txtPath);
+                            const txtPath = safeSrt.replace(/\.[^.\\/]+$/, '.txt');
+                            if (mp.isPathInsideDir(txtPath, effectiveOutputDir)) {
+                                fs.writeFileSync(txtPath, plain, 'utf8');
+                                generatedTxts.push(txtPath);
+                            }
                         }
                         if (subOnlyFormat === 'txt') {
-                            try { fs.unlinkSync(srtPath); } catch { }
+                            try { fs.unlinkSync(safeSrt); } catch { }
                         }
                     } catch { }
                 }
@@ -2173,6 +2340,8 @@ async function downloadTask(url, options = {}) {
         }
 
         let compatConverted = false;
+        const safeDetected = resolveSafeOutputCandidate(detectedFile);
+        detectedFile = safeDetected;
         if (!audioOnly && !subtitleOnly && codecPref === 'strict_h264' && ext === 'mp4' && detectedFile && fs.existsSync(detectedFile)) {
             const cRes = await ensureCompatibleMp4(detectedFile, emit);
             compatConverted = !!cRes.converted;
@@ -2207,6 +2376,9 @@ async function downloadTask(url, options = {}) {
         };
     } finally {
         if (jobId) activeDownloads.delete(jobId);
+        if (ariaConfPath) {
+            try { fs.unlinkSync(ariaConfPath); } catch { }
+        }
         if (ariaBridge) {
             try { await ariaBridge.close(); } catch { }
         }
@@ -2216,7 +2388,9 @@ async function downloadTask(url, options = {}) {
 /** 单独保存视频高清封面图（自动转为通用 JPG） */
 async function saveThumbnail(url, options = {}) {
     if (typeof url !== 'string' || !url.trim()) throw new Error('缺少视频链接');
-    const outputDir = options.outputDir || require('./outputRoot').defaultOutputRoot();
+    const safeUrl = assertSafeExternalHttpUrl(unwrapAndCleanUrl(url));
+    const mp = require('./mediaPaths');
+    const outputDir = mp.assertSafeLocalPath(options.outputDir || require('./outputRoot').defaultOutputRoot(), '输出目录');
     fs.mkdirSync(outputDir, { recursive: true });
     const args = [
         ...titleOutputArgs(outputDir),
@@ -2224,23 +2398,27 @@ async function saveThumbnail(url, options = {}) {
         '--write-thumbnail',
         '--convert-thumbnails', 'jpg',
         '--no-warnings',
-        '--', url,
+        '--', safeUrl,
     ];
     const res = await runWithNetwork(args, { timeout: 60000, label: '(thumbnail)' });
-    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    const stdoutText = String(res.stdout || '');
+    const pickSafeThumb = (rawCand) => {
+        try {
+            const resolved = path.isAbsolute(rawCand) ? path.resolve(rawCand) : path.resolve(outputDir, rawCand);
+            if (!fs.existsSync(resolved)) return '';
+            return mp.assertRealPathInsideDir(resolved, outputDir, { rejectSymlink: true });
+        } catch { return ''; }
+    };
     let savedPath = '';
-    const convMatch = combined.match(/\[ThumbnailsConvertor\]\s+Converting thumbnail\s+"([^"]+)"\s+to\s+jpg/i);
+    const convMatch = stdoutText.match(/\[ThumbnailsConvertor\]\s+Converting thumbnail\s+"([^"]+)"\s+to\s+jpg/i);
     if (convMatch) {
-        const candidate = convMatch[1].replace(/\.[^.\\/]+$/, '.jpg');
-        if (fs.existsSync(candidate)) savedPath = candidate;
+        savedPath = pickSafeThumb(convMatch[1].replace(/\.[^.\\/]+$/, '.jpg'));
     }
     if (!savedPath) {
-        const writeMatch = combined.match(/Writing video thumbnail[^:]*:\s*(.+)/i);
+        const writeMatch = stdoutText.match(/Writing video thumbnail[^:]*:\s*(.+)/i);
         if (writeMatch) {
             const rawPath = writeMatch[1].trim();
-            const jpgPath = rawPath.replace(/\.[^.\\/]+$/, '.jpg');
-            if (fs.existsSync(jpgPath)) savedPath = jpgPath;
-            else if (fs.existsSync(rawPath)) savedPath = rawPath;
+            savedPath = pickSafeThumb(rawPath.replace(/\.[^.\\/]+$/, '.jpg')) || pickSafeThumb(rawPath);
         }
     }
     return { message: '高清封面已保存', filepath: savedPath, output_path: outputDir };
@@ -2248,11 +2426,14 @@ async function saveThumbnail(url, options = {}) {
 
 /** 下载单个视频 */
 async function downloadVideo(url, options = {}) {
+    const safeUrl = assertSafeExternalHttpUrl(unwrapAndCleanUrl(url));
+    const mp = require('./mediaPaths');
     const {
         quality = 'best',
-        outputDir = require('./outputRoot').defaultOutputRoot(),
+        outputDir: rawOutputDir = require('./outputRoot').defaultOutputRoot(),
         downloadSubtitle = false,
     } = options;
+    const outputDir = mp.assertSafeLocalPath(rawOutputDir, '输出目录');
 
     fs.mkdirSync(outputDir, { recursive: true });
 
@@ -2269,7 +2450,7 @@ async function downloadVideo(url, options = {}) {
     }
 
     // '--' 之后的内容只当作网址，避免以 - 开头的文本被 yt-dlp 当成选项（如 --exec）。
-    args.push('--', url);
+    args.push('--', safeUrl);
     await runYtDlp(args);
 
     return { message: '下载完成', output_path: outputDir };
@@ -2277,8 +2458,9 @@ async function downloadVideo(url, options = {}) {
 
 /** 批量下载 */
 async function downloadBatch(items, options = {}) {
+    const mp = require('./mediaPaths');
     const {
-        outputDir = require('./outputRoot').defaultOutputRoot(),
+        outputDir: rawOutputDir = require('./outputRoot').defaultOutputRoot(),
         audioOnly = false,
         ext = 'mp4',
         quality = 'best',
@@ -2286,6 +2468,7 @@ async function downloadBatch(items, options = {}) {
         subLang = 'en',
         onProgress = null,
     } = options;
+    const outputDir = mp.assertSafeLocalPath(rawOutputDir, '输出目录');
 
     fs.mkdirSync(outputDir, { recursive: true });
 
@@ -2312,8 +2495,9 @@ async function downloadBatch(items, options = {}) {
         args.push('--write-subs', '--sub-langs', `${subLang},en,zh-Hans`);
     }
 
-    const urls = items.map(i => typeof i === 'string' ? i : i?.url);
-    if (!urls.length || urls.some(u => typeof u !== 'string' || !u.trim())) throw new Error('缺少视频链接');
+    const rawUrls = items.map(i => typeof i === 'string' ? i : i?.url);
+    if (!rawUrls.length || rawUrls.some(u => typeof u !== 'string' || !u.trim())) throw new Error('缺少视频链接');
+    const urls = rawUrls.map(u => assertSafeExternalHttpUrl(unwrapAndCleanUrl(u)));
     const id = options.jobId;
     if (id && activeDownloads.has(id)) throw new Error('任务正在下载');
     const job = new AbortController();
@@ -2346,8 +2530,9 @@ async function downloadBatch(items, options = {}) {
  * 适合批量粘贴链接场景：每个链接独立下载，可报告进度
  */
 async function downloadBatchSequential(urls, options = {}) {
+    const mp = require('./mediaPaths');
     const {
-        outputDir = require('./outputRoot').defaultOutputRoot(),
+        outputDir: rawOutputDir = require('./outputRoot').defaultOutputRoot(),
         quality = 'best',
         ext = 'mp4',
         audioOnly = false,
@@ -2356,6 +2541,7 @@ async function downloadBatchSequential(urls, options = {}) {
         jobId = '',
         onProgress = () => { },
     } = options;
+    const outputDir = mp.assertSafeLocalPath(rawOutputDir, '输出目录');
 
     fs.mkdirSync(outputDir, { recursive: true });
 
@@ -2369,7 +2555,15 @@ async function downloadBatchSequential(urls, options = {}) {
     try {
         for (let i = 0; i < urls.length; i++) {
             if (controller.signal.aborted) break;
-            const url = urls[i];
+            let url;
+            try {
+                url = assertSafeExternalHttpUrl(unwrapAndCleanUrl(urls[i]));
+            } catch (urlErr) {
+                failCount++;
+                results.push({ index: i, url: String(urls[i] || ''), success: false, error: urlErr.message });
+                onProgress(i, urls.length, 'error', `❌ ${i + 1}/${urls.length}: ${urlErr.message}`);
+                continue;
+            }
             onProgress(i, urls.length, 'downloading', `正在下载 ${i + 1}/${urls.length}: ${url.substring(0, 60)}...`);
 
             const useSmartTitle = outputTemplate === '%(title)s.%(ext)s';
@@ -2426,8 +2620,9 @@ async function downloadBatchSequential(urls, options = {}) {
                     break;
                 }
                 failCount++;
-                results.push({ index: i, url, success: false, error: err.message });
-                onProgress(i, urls.length, 'error', `❌ ${i + 1}/${urls.length}: ${err.message.substring(0, 80)}`);
+                const safeErr = maskProxyUrl(err?.message || String(err));
+                results.push({ index: i, url, success: false, error: safeErr });
+                onProgress(i, urls.length, 'error', `❌ ${i + 1}/${urls.length}: ${safeErr.substring(0, 80)}`);
             }
         }
     } finally {
@@ -2491,7 +2686,7 @@ function probeUrlConnectivity(targetUrl, proxy) {
         const started = Date.now();
         const args = ['-sS', '-o', process.platform === 'win32' ? 'NUL' : '/dev/null', '-w', '%{http_code}', '--max-time', '6', '--connect-timeout', '5'];
         if (proxy) args.push('--proxy', proxy.replace(/^socks5:\/\//i, 'socks5h://'));
-        args.push(targetUrl);
+        args.push('--', targetUrl);
         const proc = spawn(winCurl, args, { windowsHide: true, timeout: 7500 });
         let out = '';
         proc.stdout?.on('data', d => { out += d.toString(); });
@@ -2510,12 +2705,14 @@ function probeUrlConnectivity(targetUrl, proxy) {
 async function quickNetworkCheck() {
     const netInfo = await networkArgs(loadDownloadSettings());
     const yt = await probeUrlConnectivity('https://www.youtube.com/generate_204', netInfo.proxy);
-    return { youtube_ok: yt.ok, ms: yt.ms, proxy: netInfo.proxy || '' };
+    return { youtube_ok: yt.ok, ms: yt.ms, proxy: maskProxyUrl(netInfo.proxy || '') };
 }
 
 /** 一键环境与网络体检（返回逐项状态 + 小白一眼看懂的中文总结） */
 async function runDiagnostics(outputDir = '') {
-    const dir = outputDir && outputDir.trim() ? outputDir.trim() : require('./outputRoot').defaultOutputRoot();
+    const mp = require('./mediaPaths');
+    const rawDir = outputDir && outputDir.trim() ? outputDir.trim() : require('./outputRoot').defaultOutputRoot();
+    const dir = mp.isUncOrDevicePath(rawDir) ? require('./outputRoot').defaultOutputRoot() : path.resolve(rawDir);
     const settings = loadDownloadSettings();
     await detectLocalProxy({ refresh: true });
     const netInfo = await networkArgs(settings);
@@ -2586,10 +2783,37 @@ async function runDiagnostics(outputDir = '') {
         verdict = '⚠️ 下载目录所在磁盘剩余空间不足 2 GB，建议先更改保存目录到其他盘。';
     }
 
-    return { ok: items.every(i => i.ok), verdict, proxy: netInfo.proxy || '', items };
+    return { ok: items.every(i => i.ok), verdict, proxy: safeDiagProxy, items };
 }
 
-/** 一键更新内置 yt-dlp.exe（自动备份、走代理、只读目录自动迁至可写数据目录、失败自动回滚） */
+/** 校验下载后的 yt-dlp.exe 是否与官方 GitHub Release SHA2-256SUMS 一致（防供应链/中间人篡改） */
+async function verifyOfficialYtDlpChecksum(exePath, version, proxy = '') {
+    const safeVer = String(version || '').trim();
+    if (!/^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(?:\.[0-9]+)?$/.test(safeVer)) {
+        throw new Error(`异常的 yt-dlp 版本格式（${safeVer || '空'}），已拒绝落地`);
+    }
+    const appUpdater = require('./appUpdater');
+    const sumsUrl = `https://github.com/yt-dlp/yt-dlp/releases/download/${encodeURIComponent(safeVer)}/SHA2-256SUMS`;
+    const sumsText = await appUpdater.fetchOfficialHttpsText(sumsUrl, {
+        allowedHosts: ['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'],
+        proxy,
+        timeoutMs: 20000,
+    });
+    const baseName = path.basename(exePath);
+    const re = new RegExp(`^([0-9a-f]{64})\\s+\\*?${baseName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'im');
+    const m = String(sumsText || '').match(re);
+    if (!m) {
+        throw new Error(`官方 SHA2-256SUMS 中未找到 ${baseName} 校验值，已回滚`);
+    }
+    const expected = m[1].toLowerCase();
+    const actual = crypto.createHash('sha256').update(fs.readFileSync(exePath)).digest('hex').toLowerCase();
+    if (actual !== expected) {
+        throw new Error(`安全校验失败：新下载的 ${baseName} SHA-256 与官方发布清单不一致，已自动回滚`);
+    }
+    return { expected, actual };
+}
+
+/** 一键更新内置 yt-dlp.exe（自动备份、走代理、只读目录自动迁至可写数据目录、官方 SHA2-256SUMS 强校验、失败自动回滚） */
 async function updateEngine() {
     const before = await getEngineInfo();
     if (!before.can_self_update) {
@@ -2623,17 +2847,23 @@ async function updateEngine() {
         const res = await spawnYtDlp([...proxyArgs, '-U'], { timeout: 120000, label: '(self-update)' });
         const after = await getEngineInfo();
         if (!after.has_ytdlp) throw new Error('更新后的引擎无法运行，已自动回滚');
+        const updated = after.version !== before.version;
+        let checksumVerified = false;
+        if (updated) {
+            await verifyOfficialYtDlpChecksum(exePath, after.version, netInfo.proxy || '');
+            checksumVerified = true;
+        }
         try { fs.unlinkSync(backupPath); } catch { }
         const output = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
-        const updated = after.version !== before.version;
         return {
             ok: true,
             updated,
+            checksum_verified: checksumVerified,
             migrated_to_user_dir: migratedToUserDir,
             old_version: before.version,
             new_version: after.version,
             message: updated
-                ? `下载引擎已更新：${before.version} → ${after.version}`
+                ? `下载引擎已更新并通过官方 SHA-256 校验：${before.version} → ${after.version}`
                 : `当前已是最新版本（${after.version}）`,
             detail: output.slice(-400),
         };
@@ -2645,7 +2875,7 @@ async function updateEngine() {
             }
         } catch { }
         const hint = explainYtDlpError(err.stderr || err.message, netInfo);
-        throw new Error(hint || `更新引擎失败：${err.message}`);
+        throw new Error(hint || `更新引擎失败：${maskProxyUrl(err.message)}`);
     }
 }
 
@@ -2737,6 +2967,11 @@ module.exports = {
     networkArgs,
     detectLocalProxy,
     normalizeWinSystemProxy,
+    parseStrictProxyUrl,
+    assertSafeExternalHttpUrl,
+    maskProxyUrl,
+    isUrlHostIn,
+    verifyOfficialYtDlpChecksum,
     explainYtDlpError,
     parseProgressLine,
     detectPlatform,

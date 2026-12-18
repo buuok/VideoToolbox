@@ -67,36 +67,7 @@ app.on('web-contents-created', (_event, contents) => {
         });
         return;
       }
-      const ui = await contents.executeJavaScript(`(async () => ({
-        title: document.title,
-        autoEdit: !!document.getElementById('media-autoedit-subtab'),
-        reels: !!document.getElementById('batch-reels-panel'),
-        autoEditFunctions: typeof setAutoEditMode === 'function',
-        reelsFunctions: typeof reelsSaveProject === 'function',
-        autosave: window.electronAPI?.autoSavePath,
-        health: await window.electronAPI.apiCall('health', {})
-      }))()`);
-      const isolatedAutosave = ui.autosave?.startsWith(process.env.VIDEOKIT_RECOVERY_DATA + path.sep);
-      const isDownloaderEdition = (() => { try { return !!require('./services/edition').getEdition().isDownloader; } catch { return false; } })();
-      if (process.env.VIDEOKIT_RECOVERY_UI_TEST && !isDownloaderEdition && !app.isPackaged) {
-        const test = JSON.parse(fs.readFileSync(process.env.VIDEOKIT_RECOVERY_UI_TEST, 'utf8'));
-        if (test.chineseMenu) {
-          const menu = require('electron').Menu.getApplicationMenu();
-          report.menu = menu?.items.map(item => ({label:item.label,items:item.submenu?.items.filter(child=>child.type!=='separator').map(child=>({label:child.label,role:child.role}))}));
-          if (JSON.stringify(report.menu?.map(item=>item.label)) !== JSON.stringify(['文件','编辑','视图','窗口','帮助']) ||
-              report.menu.some(item=>item.items.some(child=>!/[\u4e00-\u9fff]/.test(child.label)))) throw Error('Chinese menu verification failed');
-        }
-        report.normalClose = !!test.normalClose;
-        const script = fs.readFileSync(test.script, 'utf8');
-        report.featureTests = await contents.executeJavaScript(`(async () => { const fixture = ${JSON.stringify(test)}; ${script}\n})()`);
-        if (!report.featureTests.ok) throw new Error('Feature UI verification failed: ' + JSON.stringify(report.featureTests));
-        fs.writeFileSync(path.join(process.env.VIDEOKIT_RECOVERY_DATA, 'clip-adjustments.png'), (await contents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG());
-      }
-      finish(!!(ui.autoEdit && ui.reels && ui.autoEditFunctions && ui.reelsFunctions && isolatedAutosave && ui.health?.success && ui.health?.data?.status === 'ok'), {
-        ui, userData: app.getPath('userData'),
-        storagePaths: Object.fromEntries(['userData','sessionData','temp','logs','crashDumps'].map(name => [name, app.getPath(name)])),
-        processTemp: require('os').tmpdir(), pythonBytecode: process.env.PYTHONPYCACHEPREFIX,
-      });
+      finish(false, { error: 'Unsupported page in standalone smoke' });
     } catch (error) { finish(false, { error: error.stack }); }
   });
 });

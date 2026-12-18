@@ -27,12 +27,12 @@ ytdlp._settingsOverride = { proxy: 'none', cookies_browser: '', cookies_file: ''
 // 两条真实出过错的标题（11-18、11-21）
 const NASTY_TITLES = [
     '139K views · 94K reactions | Nuestro futuro siempre estará seguro en las manos de Dios; Él seguirá siendo nuestra salvación y nuestra provisión. Aun en medio de pérdidas o cuando no tengamos lo que esperábamos, la respuesta está en adorarlo con todo el corazón. 🙌 | Marcos Witt',
-    '119K views · 5.4K reactions | 👉👉http://wa.me/5511947998733?text=Olá 👉 Clique no link da minha bio para participar do nosso grupo gratuito de estudo bíblico, aprender a Palavra de Deus e se preparar para a volta do Senhor.\n\n#DomingoAbençoado #DomingoComDeus #Fé #Deus #Oração #PalavraDeDeus@🙏🏿 | Proteção de Deus',
+    '119K views · 5.4K reactions | 👉👉https://example.invalid/group?text=Olá 👉 Clique no link da minha bio para participar do nosso grupo gratuito de estudo bíblico, aprender a Palavra de Deus e se preparar para a volta do Senhor.\n\n#DomingoAbençoado #DomingoComDeus #Fé #Deus #Oração #PalavraDeDeus@🙏🏿 | Proteção de Deus',
     '🙏🙏🙏 #fe #dios https://x.com/a',
 ];
 
 function findYtDlp() {
-    const c = [process.env.YTDLP_PATH, 'D:\\VideoKit-Setup-4.4.37\\yt-dlp\\yt-dlp.exe', path.resolve(__dirname, '..', '..', '..', '..', 'yt-dlp', 'yt-dlp.exe')];
+    const c = [process.env.YTDLP_PATH, path.resolve(__dirname, '..', '..', '..', '..', 'yt-dlp', 'yt-dlp.exe')];
     return c.find(p => p && fs.existsSync(p));
 }
 

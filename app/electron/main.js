@@ -105,8 +105,10 @@ function registerDownloaderIpc() {
                 n.on('click', () => {
                     if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
                     try {
+                        const mp = require('./services/mediaPaths');
+                        if (mp.isUncOrDevicePath(opts.folderPath)) return;
                         const real = fs.realpathSync(opts.folderPath);
-                        if (fs.statSync(real).isDirectory()) {
+                        if (!mp.isUncOrDevicePath(real) && fs.statSync(real).isDirectory()) {
                             shell.openPath(real).catch(() => { });
                         }
                     } catch { }
@@ -119,13 +121,65 @@ function registerDownloaderIpc() {
         }
     });
 
-    // 下载专版沙箱 Preload 配套的窄权限安全 IPC（不开放写文件、不开放读敏感配置、禁止执行可执行文件）
+    // 下载专版沙箱 Preload 配套的窄权限安全 IPC（不开放写文件、不开放读敏感配置、禁止执行可执行文件、拦截 UNC 路径）
     const DOWNLOADER_SAFE_OPEN_EXTS = new Set([
         '.mp4', '.mkv', '.mov', '.webm', '.avi', '.flv', '.ts', '.m4v', '.wmv',
         '.mp3', '.m4a', '.wav', '.flac', '.opus', '.aac', '.ogg',
         '.srt', '.vtt', '.ass', '.txt', '.jpg', '.jpeg', '.png', '.webp', '.gif',
     ]);
-    const DOWNLOADER_TEXT_LIST_EXTS = new Set(['.txt', '.csv', '.m3u', '.m3u8']);
+    const DOWNLOADER_TRASH_MEDIA_EXTS = new Set([
+        '.mp4', '.mkv', '.mov', '.webm', '.avi', '.flv', '.ts', '.m4v', '.wmv', '.3gp',
+        '.mp3', '.m4a', '.wav', '.flac', '.opus', '.aac', '.ogg',
+    ]);
+    const DOWNLOADER_TEXT_LIST_EXTS = new Set(['.txt', '.csv', '.m3u', '.m3u8', '.url']);
+    const DOWNLOADER_SAFE_SAVE_EXTS = new Set(['txt', 'csv', 'json', 'srt', 'vtt', 'ass', 'mp4', 'mkv', 'mp3', 'm4a', 'png', 'jpg', 'jpeg', 'webp']);
+    const authorizedDroppedFiles = new Set();
+    const authorizedDroppedDirs = new Set();
+    const normKey = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
+    const isSensitiveAppPath = (realTarget) => {
+        const mp = require('./services/mediaPaths');
+        const sensitiveRoots = [
+            (() => { try { return app.getPath('userData'); } catch { return ''; } })(),
+            (() => { try { return app.getPath('appData'); } catch { return ''; } })(),
+            process.env.VIDEOKIT_RECOVERY_DATA || '',
+            process.env.VIDEOKIT_DATA_DIR || '',
+        ].filter(Boolean);
+        for (const root of sensitiveRoots) {
+            try {
+                const realRoot = fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root);
+                if (mp.isPathInsideDir(realTarget, realRoot)) return true;
+            } catch { }
+        }
+        return /(?:site_cookies|youtube_cookies|_keys\.json|keys\.local\.json|download_settings\.json|^\.env)/i.test(path.basename(realTarget));
+    };
+
+    ipcMain.on('downloader:authorize-dropped-paths', (event, rawPaths) => {
+        try {
+            assertTrustedRenderer(event);
+            const mp = require('./services/mediaPaths');
+            const list = Array.isArray(rawPaths) ? rawPaths.slice(0, 200) : [];
+            for (const p of list) {
+                if (typeof p !== 'string' || !p.trim() || mp.isUncOrDevicePath(p)) continue;
+                try {
+                    const resolved = path.resolve(p);
+                    if (fs.lstatSync(resolved).isSymbolicLink()) continue;
+                    const real = fs.realpathSync(resolved);
+                    if (isSensitiveAppPath(real)) continue;
+                    const st = fs.statSync(real);
+                    if (st.isDirectory()) {
+                        authorizedDroppedDirs.add(normKey(real));
+                        if (authorizedDroppedDirs.size > 100) authorizedDroppedDirs.delete(authorizedDroppedDirs.values().next().value);
+                    } else if (st.isFile()) {
+                        authorizedDroppedFiles.add(normKey(real));
+                        if (authorizedDroppedFiles.size > 500) authorizedDroppedFiles.delete(authorizedDroppedFiles.values().next().value);
+                    }
+                } catch { }
+            }
+            event.returnValue = true;
+        } catch {
+            event.returnValue = false;
+        }
+    });
 
     ipcMain.on('downloader:get-autosave-path', (event) => {
         try {
@@ -138,7 +192,10 @@ function registerDownloaderIpc() {
     ipcMain.on('downloader:fs-exists', (event, targetPath) => {
         try {
             assertTrustedRenderer(event);
-            event.returnValue = typeof targetPath === 'string' && targetPath.trim() ? fs.existsSync(targetPath) : false;
+            const mp = require('./services/mediaPaths');
+            event.returnValue = typeof targetPath === 'string' && targetPath.trim() && !mp.isUncOrDevicePath(targetPath)
+                ? fs.existsSync(targetPath)
+                : false;
         } catch {
             event.returnValue = false;
         }
@@ -146,7 +203,8 @@ function registerDownloaderIpc() {
     ipcMain.on('downloader:is-directory', (event, targetPath) => {
         try {
             assertTrustedRenderer(event);
-            event.returnValue = typeof targetPath === 'string' && targetPath.trim() && fs.existsSync(targetPath)
+            const mp = require('./services/mediaPaths');
+            event.returnValue = typeof targetPath === 'string' && targetPath.trim() && !mp.isUncOrDevicePath(targetPath) && fs.existsSync(targetPath)
                 ? fs.statSync(targetPath).isDirectory()
                 : false;
         } catch {
@@ -156,11 +214,17 @@ function registerDownloaderIpc() {
     ipcMain.on('downloader:fs-readdir', (event, dirPath) => {
         try {
             assertTrustedRenderer(event);
-            if (typeof dirPath !== 'string' || !dirPath.trim() || !fs.statSync(dirPath).isDirectory()) {
+            const mp = require('./services/mediaPaths');
+            if (typeof dirPath !== 'string' || !dirPath.trim() || mp.isUncOrDevicePath(dirPath)) {
                 event.returnValue = [];
                 return;
             }
-            event.returnValue = fs.readdirSync(dirPath).slice(0, 1000);
+            const real = fs.realpathSync(path.resolve(dirPath));
+            if (isSensitiveAppPath(real) || !fs.statSync(real).isDirectory()) {
+                event.returnValue = [];
+                return;
+            }
+            event.returnValue = fs.readdirSync(real).slice(0, 1000);
         } catch {
             event.returnValue = [];
         }
@@ -168,13 +232,23 @@ function registerDownloaderIpc() {
     ipcMain.on('downloader:read-text-list', (event, filePath) => {
         try {
             assertTrustedRenderer(event);
-            if (typeof filePath !== 'string' || !filePath.trim()) { event.returnValue = null; return; }
+            const mp = require('./services/mediaPaths');
+            if (typeof filePath !== 'string' || !filePath.trim() || mp.isUncOrDevicePath(filePath)) { event.returnValue = null; return; }
             const resolved = path.resolve(filePath);
-            const ext = path.extname(resolved).toLowerCase();
+            if (fs.lstatSync(resolved).isSymbolicLink()) { event.returnValue = null; return; }
+            const real = fs.realpathSync(resolved);
+            if (mp.isUncOrDevicePath(real) || isSensitiveAppPath(real)) { event.returnValue = null; return; }
+            const ext = path.extname(real).toLowerCase();
             if (!DOWNLOADER_TEXT_LIST_EXTS.has(ext)) { event.returnValue = null; return; }
-            const st = fs.statSync(resolved);
+            // 仅允许读取经原生拖放或系统文件对话框授权的文本清单文件
+            const parentReal = path.dirname(real);
+            if (!authorizedDroppedFiles.has(normKey(real)) && !authorizedDroppedDirs.has(normKey(parentReal))) {
+                event.returnValue = null;
+                return;
+            }
+            const st = fs.statSync(real);
             if (!st.isFile() || st.size > 2 * 1024 * 1024) { event.returnValue = null; return; }
-            event.returnValue = fs.readFileSync(resolved, 'utf-8');
+            event.returnValue = fs.readFileSync(real, 'utf-8');
         } catch {
             event.returnValue = null;
         }
@@ -197,9 +271,11 @@ function registerDownloaderIpc() {
         }
     });
     handleTrusted('downloader:open-safe-path', async (_event, targetPath) => {
-        if (typeof targetPath !== 'string' || !targetPath.trim()) return { ok: false, error: '路径无效' };
+        const mp = require('./services/mediaPaths');
+        if (typeof targetPath !== 'string' || !targetPath.trim() || mp.isUncOrDevicePath(targetPath)) return { ok: false, error: '路径无效' };
         try {
             const real = fs.realpathSync(targetPath);
+            if (mp.isUncOrDevicePath(real)) return { ok: false, error: '出于安全策略，已拦截网络共享路径' };
             const st = fs.statSync(real);
             if (st.isDirectory()) {
                 const err = await shell.openPath(real);
@@ -219,16 +295,23 @@ function registerDownloaderIpc() {
         }
     });
 
-    // 安全把压缩前的原视频移入系统回收站（仅允许普通文件，强制二次弹窗确认，可随时还原）
+    // 安全把压缩前的原视频移入系统回收站（仅允许普通媒体文件、非符号链接，强制展示完整路径二次确认，可随时还原）
     handleTrusted('downloader:trash-file', async (_event, targetPath) => {
-        if (typeof targetPath !== 'string' || !targetPath.trim() || !path.isAbsolute(targetPath)) {
+        const mp = require('./services/mediaPaths');
+        if (typeof targetPath !== 'string' || !targetPath.trim() || !path.isAbsolute(targetPath) || mp.isUncOrDevicePath(targetPath)) {
             return { trashed: false, error: '无效的文件路径' };
         }
         try {
-            if (!fs.existsSync(targetPath)) return { trashed: false, error: '原文件已不存在' };
-            const st = fs.statSync(targetPath);
-            if (!st.isFile()) return { trashed: false, error: '仅支持将单个文件移入回收站' };
-            const sizeMb = (st.size / (1024 * 1024)).toFixed(1);
+            const resolved = path.resolve(targetPath);
+            if (!fs.existsSync(resolved)) return { trashed: false, error: '原文件已不存在' };
+            const lst = fs.lstatSync(resolved);
+            if (lst.isSymbolicLink() || !lst.isFile()) return { trashed: false, error: '仅支持将单个普通媒体文件移入回收站' };
+            const real = fs.realpathSync(resolved);
+            const ext = path.extname(real).toLowerCase();
+            if (!DOWNLOADER_TRASH_MEDIA_EXTS.has(ext) || isSensitiveAppPath(real)) {
+                return { trashed: false, error: `出于安全策略，仅允许移入音视频媒体文件（拒绝: ${ext || '无后缀'}）` };
+            }
+            const sizeMb = (lst.size / (1024 * 1024)).toFixed(1);
             const res = await dialog.showMessageBox(mainWindow, {
                 type: 'question',
                 buttons: ['取消', '移入回收站'],
@@ -236,29 +319,36 @@ function registerDownloaderIpc() {
                 cancelId: 0,
                 title: '确认将原文件移入回收站',
                 message: `确定将原视频移入系统回收站以释放约 ${sizeMb} MB 空间吗？`,
-                detail: `${path.basename(targetPath)}\n\n此操作不会永久删除文件，您随时可以从 Windows 回收站中还原。`,
+                detail: `${real}\n\n此操作不会永久删除文件，您随时可以从 Windows 回收站中还原。`,
             });
             if (res.response !== 1) return { trashed: false, canceled: true };
-            await shell.trashItem(targetPath);
-            return { trashed: true, freedBytes: st.size };
+            if (fs.lstatSync(resolved).isSymbolicLink()) return { trashed: false, error: '文件状态已变更，已取消' };
+            await shell.trashItem(real);
+            return { trashed: true, freedBytes: lst.size };
         } catch (err) {
             return { trashed: false, error: err?.message || '移入回收站失败' };
         }
     });
 
-    // 批量把已压缩完成的多个原视频安全移入系统回收站（一次原生二次确认，可随时在回收站还原）
+    // 批量把已压缩完成的多个原视频安全移入系统回收站（一次原生二次确认，展示完整路径，可随时在回收站还原）
     handleTrusted('downloader:trash-files', async (_event, targetPaths) => {
+        const mp = require('./services/mediaPaths');
         const list = [...new Set(Array.isArray(targetPaths) ? targetPaths : [])]
-            .filter(p => typeof p === 'string' && p.trim() && path.isAbsolute(p));
+            .filter(p => typeof p === 'string' && p.trim() && path.isAbsolute(p) && !mp.isUncOrDevicePath(p));
         const valid = [];
         let totalBytes = 0;
         for (const fp of list) {
             try {
-                if (fs.existsSync(fp)) {
-                    const st = fs.statSync(fp);
-                    if (st.isFile()) {
-                        valid.push({ fp, size: st.size });
-                        totalBytes += st.size;
+                const resolved = path.resolve(fp);
+                if (fs.existsSync(resolved)) {
+                    const lst = fs.lstatSync(resolved);
+                    if (!lst.isSymbolicLink() && lst.isFile()) {
+                        const real = fs.realpathSync(resolved);
+                        const ext = path.extname(real).toLowerCase();
+                        if (DOWNLOADER_TRASH_MEDIA_EXTS.has(ext) && !isSensitiveAppPath(real)) {
+                            valid.push({ fp: real, raw: resolved, size: lst.size });
+                            totalBytes += lst.size;
+                        }
                     }
                 }
             } catch { }
@@ -267,7 +357,7 @@ function registerDownloaderIpc() {
         const sizeLabel = totalBytes >= 1024 * 1024 * 1024
             ? `${(totalBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
             : `${(totalBytes / (1024 * 1024)).toFixed(1)} MB`;
-        const previewNames = valid.slice(0, 6).map(v => `· ${path.basename(v.fp)}`).join('\n')
+        const previewNames = valid.slice(0, 6).map(v => `· ${v.fp}`).join('\n')
             + (valid.length > 6 ? `\n…等共 ${valid.length} 个文件` : '');
         const res = await dialog.showMessageBox(mainWindow, {
             type: 'question',
@@ -283,6 +373,7 @@ function registerDownloaderIpc() {
         let freedBytes = 0;
         for (const item of valid) {
             try {
+                if (fs.lstatSync(item.raw).isSymbolicLink()) continue;
                 await shell.trashItem(item.fp);
                 trashedPaths.push(item.fp);
                 freedBytes += item.size;
@@ -330,14 +421,6 @@ function registerDownloaderIpc() {
         return null;
     });
 
-    handleTrusted('select-directories', async () => {
-        const result = await dialog.showOpenDialog(mainWindow, {
-            properties: ['openDirectory', 'multiSelections'],
-            title: '选择多个视频文件夹（每个文件夹创建一个任务）'
-        });
-        return !result.canceled ? result.filePaths : [];
-    });
-
     handleTrusted('select-files', async (event, options = {}) => {
         const props = options.properties || ['openFile'];
         if (options.multiple !== false && !props.includes('multiSelections')) props.push('multiSelections');
@@ -349,23 +432,49 @@ function registerDownloaderIpc() {
         if (options.filters) dialogOpts.filters = options.filters;
         const result = await dialog.showOpenDialog(mainWindow, dialogOpts);
         if (!result.canceled && result.filePaths.length > 0) {
+            const mp = require('./services/mediaPaths');
+            for (const fp of result.filePaths) {
+                try {
+                    if (!mp.isUncOrDevicePath(fp) && !fs.lstatSync(fp).isSymbolicLink()) {
+                        const real = fs.realpathSync(fp);
+                        if (!isSensitiveAppPath(real)) authorizedDroppedFiles.add(normKey(real));
+                    }
+                } catch { }
+            }
             return result.filePaths;
         }
         return null;
     });
 
     handleTrusted('save-file', async (_event, options = {}) => {
+        const isDl = require('./services/edition').getEdition().isDownloader;
         const dialogOpts = {
             title: options.title || '保存文件',
         };
-        if (options.defaultPath) dialogOpts.defaultPath = options.defaultPath;
-        if (options.filters) dialogOpts.filters = options.filters;
+        if (options.defaultPath) {
+            dialogOpts.defaultPath = isDl ? path.basename(String(options.defaultPath)).replace(/[\0<>:"/\\|?*]/g, '_') : options.defaultPath;
+        }
+        if (Array.isArray(options.filters)) {
+            dialogOpts.filters = isDl
+                ? options.filters.map(f => ({
+                    name: String(f?.name || '文件').slice(0, 64),
+                    extensions: (Array.isArray(f?.extensions) ? f.extensions : [])
+                        .map(e => String(e || '').toLowerCase().replace(/^\./, ''))
+                        .filter(e => DOWNLOADER_SAFE_SAVE_EXTS.has(e)),
+                })).filter(f => f.extensions.length > 0)
+                : options.filters;
+        }
         const result = await dialog.showSaveDialog(mainWindow, dialogOpts);
         if (result.canceled || !result.filePath) {
             return { success: false, canceled: true };
         }
         if (typeof options.content === 'string' || Buffer.isBuffer(options.content)) {
-            const fs = require('fs');
+            if (isDl) {
+                const saveExt = path.extname(result.filePath).toLowerCase().replace(/^\./, '');
+                if (saveExt && !DOWNLOADER_SAFE_SAVE_EXTS.has(saveExt)) {
+                    return { success: false, error: `出于安全策略，禁止保存该扩展名文件: .${saveExt}` };
+                }
+            }
             await fs.promises.writeFile(result.filePath, options.content);
         }
         return { success: true, filePath: result.filePath };
@@ -376,7 +485,10 @@ function registerDownloaderIpc() {
     });
 
     handleTrusted('show-item-in-folder', (event, fullPath) => {
-        if (fullPath && typeof fullPath === 'string') shell.showItemInFolder(fullPath);
+        const mp = require('./services/mediaPaths');
+        if (fullPath && typeof fullPath === 'string' && !mp.isUncOrDevicePath(fullPath)) {
+            try { shell.showItemInFolder(path.resolve(fullPath)); } catch { }
+        }
     });
 }
 
@@ -404,6 +516,12 @@ function createWindow() {
     mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     mainWindow.webContents.on('will-navigate', (event, url) => {
         if (!isTrustedRendererUrl(url, { packaged: app.isPackaged })) event.preventDefault();
+    });
+    mainWindow.webContents.on('will-redirect', (event, url) => {
+        if (!isTrustedRendererUrl(url, { packaged: app.isPackaged })) event.preventDefault();
+    });
+    mainWindow.webContents.on('will-attach-webview', (event) => {
+        event.preventDefault();
     });
     mainWindow.on('close', (e) => {
         if (downloaderBusyFlag && process.env.VIDEOKIT_RECOVERY_SMOKE !== '1') {
@@ -452,7 +570,13 @@ app.whenReady().then(() => {
     protocol.handle('local-media', async (request) => {
         let resolved = request.url;
         try {
-            resolved = path.resolve(require('./services/mediaPaths').toPath(request.url));
+            const mediaPaths = require('./services/mediaPaths');
+            const rawTarget = mediaPaths.toPath(request.url);
+            if (mediaPaths.isUncOrDevicePath(rawTarget)) {
+                console.error('[local-media] Blocked UNC/device path');
+                return new Response('Access Denied', { status: 403 });
+            }
+            resolved = path.resolve(rawTarget);
             // 安全白名单：仅允许媒体、图片、字幕、字体（明确移除 .json/.txt/.xml/.zip 等敏感数据与脚本文件）
             const allowedExtensions = [
                 // Video
@@ -466,20 +590,27 @@ app.whenReady().then(() => {
                 // Fonts
                 '.ttf', '.otf', '.woff', '.woff2'
             ];
-            const ext = path.extname(resolved).toLowerCase();
-            if (!allowedExtensions.includes(ext)) {
-                console.error('[local-media] Access blocked for invalid extension:', ext);
-                return new Response('Access Denied', { status: 403 });
-            }
 
             if (!fs.existsSync(resolved)) {
                 return new Response('Not Found', { status: 404 });
             }
 
-            const stat = fs.statSync(resolved);
+            // 先解析真实路径（穿透符号链接）再校验扩展名，防止恶意符号链接绕过后缀白名单
+            const realPath = fs.realpathSync(resolved);
+            if (mediaPaths.isUncOrDevicePath(realPath)) {
+                return new Response('Access Denied', { status: 403 });
+            }
+            const ext = path.extname(realPath).toLowerCase();
+            if (!allowedExtensions.includes(ext)) {
+                console.error('[local-media] Access blocked for invalid extension:', ext);
+                return new Response('Access Denied', { status: 403 });
+            }
+
+            const stat = fs.statSync(realPath);
             if (!stat.isFile()) {
                 return new Response('Access Denied', { status: 403 });
             }
+            resolved = realPath;
             const size = stat.size;
             const mimeTypes = {
                 '.mp4': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska',
@@ -545,8 +676,8 @@ app.whenReady().then(() => {
             const nodeStream = fs.createReadStream(resolved, { start, end });
             return new Response(Readable.toWeb(nodeStream), { status, headers });
         } catch (e) {
-            console.error('[local-media] Error:', e.message, 'File:', resolved);
-            return new Response('Internal Error: ' + e.message, { status: 500 });
+            console.error('[local-media] Error:', e.message);
+            return new Response('Internal Error', { status: 500 });
         }
     });
 

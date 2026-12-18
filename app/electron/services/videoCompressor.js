@@ -63,7 +63,7 @@ function runBin(bin, args, { signal, timeout = 3600000, onStdout, onStderr } = {
             if (signal?.aborted) return reject(new Error('已停止压缩'));
             if (code === 0) resolve({ stdout, stderr });
             else {
-                const err = new Error(`压缩引擎退出异常 (code ${code}): ${stderr.slice(-500)}`);
+                const err = new Error(require('./media-error').formatMediaError(stderr, `压缩引擎退出异常 (code ${code})`));
                 err.stderr = stderr;
                 reject(err);
             }
@@ -73,14 +73,16 @@ function runBin(bin, args, { signal, timeout = 3600000, onStdout, onStderr } = {
 
 /** 探测视频基础信息 */
 async function probeVideo(filePath) {
-    if (!filePath || !fs.existsSync(filePath)) throw new Error('找不到视频文件');
+    const mp = require('./mediaPaths');
+    const safePath = mp.assertSafeLocalPath(filePath, '视频文件');
+    if (!fs.existsSync(safePath) || !fs.statSync(safePath).isFile()) throw new Error('找不到视频文件');
     const ffprobe = resolveBin('ffprobe');
     const { stdout } = await runBin(ffprobe, [
         '-v', 'quiet',
         '-print_format', 'json',
         '-show_format',
         '-show_streams',
-        filePath,
+        '-i', safePath,
     ], { timeout: 30000 });
     const info = JSON.parse(stdout || '{}');
     const streams = Array.isArray(info.streams) ? info.streams : [];
@@ -90,7 +92,7 @@ async function probeVideo(filePath) {
     const duration = parseFloat(info.format?.duration || vStream.duration || 0) || 0;
     const width = Number(vStream.width) || 0;
     const height = Number(vStream.height) || 0;
-    const filesize = fs.statSync(filePath).size;
+    const filesize = fs.statSync(safePath).size;
     let fps = 30;
     if (vStream.avg_frame_rate && vStream.avg_frame_rate.includes('/')) {
         const [n, d] = vStream.avg_frame_rate.split('/').map(Number);
@@ -106,8 +108,8 @@ async function probeVideo(filePath) {
     if (!videoBitrate && formatBitrate) videoBitrate = Math.max(0, formatBitrate - audioBitrate);
     if (!videoBitrate && duration > 0) videoBitrate = Math.max(0, Math.round((filesize * 8) / duration) - audioBitrate);
     return {
-        filepath: filePath,
-        filename: path.basename(filePath),
+        filepath: safePath,
+        filename: path.basename(safePath),
         duration,
         width,
         height,
@@ -188,8 +190,9 @@ function buildVideoFilterChain(meta, maxHeight, { output8BitSdr = false } = {}) 
     const appliedHdrTonemap = !!(output8BitSdr && meta?.isHdr);
     if (appliedHdrTonemap) {
         const trc = ['smpte2084', 'arib-std-b67'].includes(meta?.colorTransfer) ? meta.colorTransfer : 'smpte2084';
-        const prim = meta?.colorPrimaries === 'bt2020' ? 'bt2020' : 'bt2020';
-        const cs = meta?.colorSpace && meta.colorSpace !== 'unknown' ? meta.colorSpace : 'bt2020nc';
+        const prim = 'bt2020';
+        const VALID_CS = new Set(['bt2020nc', 'bt2020c', 'bt709', 'smpte170m']);
+        const cs = VALID_CS.has(String(meta?.colorSpace || '').toLowerCase()) ? String(meta.colorSpace).toLowerCase() : 'bt2020nc';
         parts.push(`setparams=color_primaries=${prim}:color_trc=${trc}:colorspace=${cs}`, HDR_TO_SDR_FILTER);
     }
     return { filter: parts.join(','), appliedHdrTonemap };
@@ -464,14 +467,28 @@ async function estimateSampleVideoKbps(meta, videoArgs, scaleFilter, { signal } 
     }
 }
 
+const VALID_COMPRESS_MODES = new Set(['compat', 'balanced', 'extreme', 'editing', 'target_size']);
+const VALID_QUALITY_TIERS = new Set(['high', 'balanced', 'small']);
+function normalizeCompressMode(raw) {
+    const s = String(raw || 'compat').trim().toLowerCase();
+    return VALID_COMPRESS_MODES.has(s) ? s : 'compat';
+}
+function normalizeQualityTier(raw) {
+    const s = String(raw || 'balanced').trim().toLowerCase();
+    return VALID_QUALITY_TIERS.has(s) ? s : 'balanced';
+}
+
 function buildSafeOutputPath(inputPath, outputDir, suffix) {
-    const dir = outputDir && outputDir.trim() ? outputDir.trim() : path.dirname(inputPath);
+    const mp = require('./mediaPaths');
+    const safeIn = mp.assertSafeLocalPath(inputPath, '源视频');
+    const dir = outputDir && outputDir.trim() ? mp.assertSafeLocalPath(outputDir, '输出目录') : path.dirname(safeIn);
     fs.mkdirSync(dir, { recursive: true });
-    const parsed = path.parse(inputPath);
-    let candidate = path.join(dir, `${parsed.name}_${suffix}.mp4`);
+    const parsed = path.parse(safeIn);
+    const safeSuffix = String(suffix || 'compressed').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32) || 'compressed';
+    let candidate = path.join(dir, `${parsed.name}_${safeSuffix}.mp4`);
     let idx = 2;
     while (fs.existsSync(candidate)) {
-        candidate = path.join(dir, `${parsed.name}_${suffix}_${idx}.mp4`);
+        candidate = path.join(dir, `${parsed.name}_${safeSuffix}_${idx}.mp4`);
         idx++;
     }
     return candidate;
@@ -509,9 +526,11 @@ function cancelCompression(jobId) {
 
 /** 执行单个视频智能压缩任务 */
 async function compressVideo(filePath, options = {}) {
+    const mp = require('./mediaPaths');
+    const safeInputPath = mp.assertSafeLocalPath(filePath, '待压缩视频');
+    const mode = normalizeCompressMode(options.mode);
+    const qualityTier = normalizeQualityTier(options.qualityTier);
     const {
-        mode = 'compat',          // 'compat' | 'balanced' | 'extreme' | 'target_size'
-        qualityTier = 'balanced', // 'high' | 'balanced' | 'small'
         smartVmaf = true,
         targetSizeMb = 25,
         maxHeight = 0,
@@ -520,6 +539,7 @@ async function compressVideo(filePath, options = {}) {
         jobId = crypto.randomUUID(),
         onProgress = null,
     } = options;
+    filePath = safeInputPath;
 
     if (activeJobs.has(jobId)) throw new Error('该压缩任务正在运行');
     const controller = new AbortController();
@@ -792,16 +812,18 @@ async function compressVideo(filePath, options = {}) {
 
 /** 8 秒极速试压预览：从片中抽样压出短片并估算整片体积与画质，满意再全片压制 */
 async function previewCompressSample(filePath, options = {}) {
+    const mp = require('./mediaPaths');
+    const safeInputPath = mp.assertSafeLocalPath(filePath, '待试压视频');
+    const mode = normalizeCompressMode(options.mode);
+    const qualityTier = normalizeQualityTier(options.qualityTier);
     const {
-        mode = 'compat',
-        qualityTier = 'balanced',
         targetSizeMb = 25,
         maxHeight = 0,
         useGpu = false,
         sampleSec = 8,
     } = options;
     const ffmpeg = resolveBin('ffmpeg');
-    const meta = await probeVideo(filePath);
+    const meta = await probeVideo(safeInputPath);
     const dur = Math.max(1, Math.min(Number(sampleSec) || 8, meta.duration > 0 ? meta.duration : 8));
     const startSec = meta.duration > dur + 2 ? Math.round(meta.duration * 0.35 * 10) / 10 : 0;
 
@@ -816,10 +838,16 @@ async function previewCompressSample(filePath, options = {}) {
     const { filter: videoFilter, appliedHdrTonemap } = buildVideoFilterChain(meta, maxHeight, { output8BitSdr });
     const vfArgs = videoFilter ? ['-vf', videoFilter] : [];
 
-    const previewDir = path.join(os.tmpdir(), 'videotoolbox-preview');
+    let previewDir;
+    try { previewDir = require('./settings').getSecureTmpDir('videotoolbox-preview'); } catch {
+        previewDir = path.join(os.tmpdir(), 'videotoolbox-preview');
+    }
     fs.mkdirSync(previewDir, { recursive: true });
-    const safeStem = path.parse(filePath).name.replace(/[^\w\u4e00-\u9fff-]+/g, '_').slice(0, 32) || 'clip';
-    const samplePath = path.join(previewDir, `${safeStem}_${mode}_${Date.now()}.mp4`);
+    const safeStem = path.parse(safeInputPath).name.replace(/[^\w\u4e00-\u9fff-]+/g, '_').slice(0, 32) || 'clip';
+    const samplePath = path.join(previewDir, `${safeStem}_${mode}_${crypto.randomBytes(6).toString('hex')}.mp4`);
+    if (!mp.isPathInsideDir(samplePath, previewDir)) {
+        throw new Error('安全策略：预览样片路径非法');
+    }
 
     let vArgs;
     let aArgs;
@@ -846,7 +874,7 @@ async function previewCompressSample(filePath, options = {}) {
         '-hide_banner', '-loglevel', 'error', '-y',
         '-ss', startSec.toFixed(2),
         '-t', dur.toFixed(2),
-        '-i', filePath,
+        '-i', safeInputPath,
         ...vfArgs,
         ...vArgs,
         ...aArgs,

@@ -4,12 +4,7 @@ const path = require('path');
 const { fileURLToPath } = require('url');
 
 const TRUSTED_PAGES = [
-    'dist/index.html',
     'dist/downloader.html',
-    'src/index.html',
-    'electron/isolated-wysiwyg-renderer.html',
-    'electron/shadow-renderer.html',
-    'electron/audio-renderer.html',
 ];
 
 const trustedWorkerIds = new Set();

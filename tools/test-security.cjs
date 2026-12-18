@@ -66,6 +66,13 @@ function buildZip(entries) {
   const zipSlip = path.join(tmpRoot, 'slip.zip');
   fs.writeFileSync(zipSlip, buildZip([{ name: '../pwn.txt', data: 'x' }]));
   await assert.rejects(() => safeExtract(zipSlip, { dir: path.join(tmpRoot, 'd1') }));
+  await assert.rejects(() => safeExtract(zipSlip, { dir: '' }), /required/i);
+  const zipAds = path.join(tmpRoot, 'ads.zip');
+  fs.writeFileSync(zipAds, buildZip([{ name: 'a.txt:evil', data: 'x' }]));
+  await assert.rejects(() => safeExtract(zipAds, { dir: path.join(tmpRoot, 'd_ads') }));
+  const zipRes = path.join(tmpRoot, 'res.zip');
+  fs.writeFileSync(zipRes, buildZip([{ name: 'CON.txt', data: 'x' }]));
+  await assert.rejects(() => safeExtract(zipRes, { dir: path.join(tmpRoot, 'd_res') }));
 
   const zipSym = path.join(tmpRoot, 'sym.zip');
   fs.writeFileSync(zipSym, buildZip([{ name: 'lnk', data: '/etc/passwd', unix: true, externalAttr: (0o120777 << 16) >>> 0 }]));
@@ -77,10 +84,21 @@ function buildZip(entries) {
   const appUpdater = require(path.join(repoRoot, 'app/electron/services/appUpdater.js'));
   assert.equal(appUpdater.compareSemver('3.2.0', '3.1.2'), 1);
   assert.throws(() => appUpdater.assertSafeGithubReleaseUrl('https://evil.example/releases', 'buuok/VideoToolbox'));
+  assert.throws(() => appUpdater.assertSafeGithubReleaseUrl('https://github.com/buuok/VideoToolbox/releases-evil', 'buuok/VideoToolbox'));
+  assert.throws(() => appUpdater.assertSafeGithubReleaseUrl('https://user:pass@github.com/buuok/VideoToolbox/releases', 'buuok/VideoToolbox'));
+  assert.equal(appUpdater.normalizeRepo('../evil'), 'buuok/VideoToolbox');
 
   const ytdlp = require(path.join(repoRoot, 'app/electron/services/ytdlp.js'));
   const masked = ytdlp.explainYtDlpError('ProxyError: Connection refused', { proxy: 'http://user:secret99@127.0.0.1:7890' });
   assert(!masked.includes('secret99'));
+  assert.equal(ytdlp.normalizeWinSystemProxy('http://127.0.0.1:7890 --on-download-complete=calc.exe'), null);
+  assert.throws(() => ytdlp.assertSafeExternalHttpUrl('file:///C:/Windows/win.ini'));
+  assert.throws(() => ytdlp.assertSafeExternalHttpUrl('http://127.0.0.1:8080/a'));
+  assert.throws(() => ytdlp.assertSafeExternalHttpUrl('http://[::ffff:127.0.0.1]/a'));
+  assert.equal(ytdlp.isUrlHostIn('https://evil.example?.instagram.com/', ['instagram.com']), false);
+
+  const mp = require(path.join(repoRoot, 'app/electron/services/mediaPaths.js'));
+  assert.equal(mp.isUncOrDevicePath('\\\\attacker\\share\\a.mp4'), true);
 
   const dlHtml = fs.readFileSync(path.join(repoRoot, 'app/dist/downloader.html'), 'utf8');
   assert(dlHtml.includes("script-src 'self'"));

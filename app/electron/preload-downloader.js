@@ -51,7 +51,10 @@ window.addEventListener('drop', (e) => {
                 try { return webUtils.getPathForFile(file); } catch { return ''; }
             })
             .filter(Boolean);
-        if (paths.length) lastDroppedFilePaths = paths;
+        if (paths.length) {
+            lastDroppedFilePaths = paths;
+            try { ipcRenderer.sendSync('downloader:authorize-dropped-paths', paths); } catch { }
+        }
     } catch { }
 }, true);
 
