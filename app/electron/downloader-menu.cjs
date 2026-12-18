@@ -15,7 +15,7 @@ module.exports = function installDownloaderMenu(getMainWindow = null) {
     const outputRoot = require('./services/outputRoot');
 
     const productName = edition.appName || '视频工具箱';
-    const currentVersion = String(edition.version || appUpdater.getAppUpdateInfo().currentVersion || '3.2.1').replace(/^v/i, '');
+    const currentVersion = String(edition.version || appUpdater.getAppUpdateInfo().currentVersion || '3.2.2').replace(/^v/i, '');
 
     function resolveMainWin() {
         try {

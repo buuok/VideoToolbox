@@ -59,6 +59,7 @@
     writtenBytes: 0,
     mediaRecorder: null,
     activeStreams: [],
+    hiddenDomNodes: [],
     audioCtx: null,
     compTimer: null,
     clockTimer: null,
@@ -82,10 +83,22 @@
   }
 
   // ==================== 一、屏幕录制控制台 ====================
-  async function loadSources() {
+  async function loadSources(opts = {}) {
+    const includeWindows = !!(opts && opts.includeWindows);
+    if (includeWindows) {
+      const grid = $('rec-window-grid');
+      if (grid && !recState.sources.windows?.length) {
+        grid.innerHTML = '<div class="vkd-muted">正在扫描已打开的窗口…</div>';
+      }
+    }
     try {
-      const data = await api('video/recorder-sources', {});
-      recState.sources = data || { displays: [], screens: [], windows: [] };
+      const data = await api('video/recorder-sources', { includeWindows });
+      const prevWins = recState.sources.windows || [];
+      recState.sources = {
+        displays: Array.isArray(data?.displays) ? data.displays : [],
+        screens: Array.isArray(data?.screens) ? data.screens : [],
+        windows: includeWindows ? (Array.isArray(data?.windows) ? data.windows : []) : prevWins,
+      };
       const sel = $('rec-display-select');
       const prev = sel.value;
       sel.innerHTML = '';
@@ -96,7 +109,7 @@
         sel.appendChild(opt);
       }
       if (prev && recState.sources.displays.some(d => d.id === prev)) sel.value = prev;
-      renderWindowGrid();
+      if (includeWindows || recState.mode === 'window') renderWindowGrid();
     } catch (err) {
       toast('枚举录屏源失败：' + err.message, 'error');
     }
@@ -207,7 +220,7 @@
     const isAudio = mode === 'audio';
     $('rec-video-effects-row').style.display = isAudio ? 'none' : '';
     $('rec-demo-effects-row').style.display = isAudio ? 'none' : '';
-    if (mode === 'window') loadSources();
+    if (mode === 'window') loadSources({ includeWindows: true });
   }
 
   function getSelectedDisplay() {
@@ -230,10 +243,36 @@
       try { s.getTracks().forEach(t => t.stop()); } catch { }
     }
     recState.activeStreams = [];
+    for (const node of recState.hiddenDomNodes) {
+      try { node.srcObject = null; node.remove(); } catch { }
+    }
+    recState.hiddenDomNodes = [];
     if (recState.audioCtx) {
       try { recState.audioCtx.close(); } catch { }
       recState.audioCtx = null;
     }
+  }
+
+  /** 启动隐藏媒体流播放并最多等待 timeoutMs 首帧就绪，防止目标窗口最小化/UAC/虚拟摄像头无帧时无限挂起 */
+  async function waitForVideoFirstFrame(videoEl, timeoutMs = 1200) {
+    try {
+      const p = videoEl.play();
+      if (p && typeof p.catch === 'function') p.catch(() => { });
+    } catch { }
+    if (videoEl.videoWidth > 0 && videoEl.readyState >= 2) return;
+    await new Promise((resolve) => {
+      let doneFlag = false;
+      const done = () => {
+        if (doneFlag) return;
+        doneFlag = true;
+        videoEl.removeEventListener('loadeddata', done);
+        videoEl.removeEventListener('loadedmetadata', done);
+        resolve();
+      };
+      videoEl.addEventListener('loadeddata', done, { once: true });
+      videoEl.addEventListener('loadedmetadata', done, { once: true });
+      setTimeout(done, timeoutMs);
+    });
   }
 
   function setRecordingControlsVisible(active) {
@@ -324,14 +363,28 @@
       const audioFormat = $('rec-audio-only-fmt').value || 'mp3';
       const enableWebcam = !isAudioOnly && $('rec-webcam-enable').checked;
 
-      // 1) 获取桌面/系统音频流
+      // 1) 获取桌面/系统音频流（若电脑未插扬声器导致系统内录失败，自动无感降级为仅画面继续录制）
+      const targetDisplayId = String(captureRegion?.displayId || display.id || '');
       let displayStream = null;
       if (!isAudioOnly || captureSysAudio) {
-        await api('video/recorder-arm', { sourceId, captureSystemAudio });
-        displayStream = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: { ideal: fps, max: 60 } },
-          audio: captureSysAudio,
-        });
+        try {
+          await api('video/recorder-arm', { sourceId, displayId: targetDisplayId, captureSystemAudio: captureSysAudio });
+          displayStream = await navigator.mediaDevices.getDisplayMedia({
+            video: { frameRate: { ideal: fps, max: 60 } },
+            audio: captureSysAudio,
+          });
+        } catch (sysErr) {
+          if (captureSysAudio && !isAudioOnly) {
+            await api('video/recorder-arm', { sourceId, displayId: targetDisplayId, captureSystemAudio: false });
+            displayStream = await navigator.mediaDevices.getDisplayMedia({
+              video: { frameRate: { ideal: fps, max: 60 } },
+              audio: false,
+            });
+            toast('未检测到可用的系统扬声器内录，已自动切换为无系统音继续录制', 'warning');
+          } else {
+            throw sysErr;
+          }
+        }
         recState.activeStreams.push(displayStream);
       }
 
@@ -362,9 +415,12 @@
           });
           recState.activeStreams.push(webcamStream);
           webcamVideo = document.createElement('video');
+          webcamVideo.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0.01;pointer-events:none;';
+          document.body.appendChild(webcamVideo);
+          recState.hiddenDomNodes.push(webcamVideo);
           webcamVideo.srcObject = webcamStream;
           webcamVideo.muted = true;
-          await webcamVideo.play();
+          await waitForVideoFirstFrame(webcamVideo, 1200);
         } catch (err) {
           toast('摄像头打开失败，已跳过画中画继续录制：' + err.message, 'warning');
         }
@@ -377,6 +433,7 @@
       if (sysAudioTracks.length && micAudioTracks.length) {
         const ctx = new AudioContext();
         recState.audioCtx = ctx;
+        if (ctx.state === 'suspended') { try { await ctx.resume(); } catch { } }
         const dest = ctx.createMediaStreamDestination();
         ctx.createMediaStreamSource(new MediaStream(sysAudioTracks)).connect(dest);
         ctx.createMediaStreamSource(new MediaStream(micAudioTracks)).connect(dest);
@@ -389,29 +446,31 @@
 
       // 5) 视频合成管线（支持区域裁剪、跟随鼠标、F5 实时平滑缩放、摄像头画中画）
       let finalStream = null;
+      let renderFirstFrame = null;
       if (isAudioOnly) {
         if (!mixedAudioTracks.length) throw new Error('未获取到有效音频轨道');
         finalStream = new MediaStream(mixedAudioTracks);
       } else {
         const srcVideo = document.createElement('video');
+        srcVideo.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0.01;pointer-events:none;';
+        document.body.appendChild(srcVideo);
+        recState.hiddenDomNodes.push(srcVideo);
         srcVideo.srcObject = new MediaStream(displayStream.getVideoTracks());
         srcVideo.muted = true;
-        await srcVideo.play();
-        await new Promise(resolve => {
-          if (srcVideo.videoWidth > 0) return resolve();
-          srcVideo.addEventListener('loadedmetadata', resolve, { once: true });
-          setTimeout(resolve, 1500);
-        });
+        await waitForVideoFirstFrame(srcVideo, 1200);
 
-        const srcW = srcVideo.videoWidth || 1920;
-        const srcH = srcVideo.videoHeight || 1080;
-        const dW = captureRegion?.displayWidth || display.bounds.width || srcW;
-        const dH = captureRegion?.displayHeight || display.bounds.height || srcH;
-        const scaleX = srcW / dW;
-        const scaleY = srcH / dH;
+        const fallbackPhysW = display.physicalWidth || Math.round((display.bounds?.width || 1920) * (display.scaleFactor || 1));
+        const fallbackPhysH = display.physicalHeight || Math.round((display.bounds?.height || 1080) * (display.scaleFactor || 1));
+        const initSrcW = srcVideo.videoWidth || fallbackPhysW;
+        const initSrcH = srcVideo.videoHeight || fallbackPhysH;
+        const isWindowMode = mode === 'window';
+        const dW = captureRegion?.displayWidth || display.bounds?.width || initSrcW;
+        const dH = captureRegion?.displayHeight || display.bounds?.height || initSrcH;
+        const initScaleX = initSrcW / dW;
+        const initScaleY = initSrcH / dH;
 
-        let outW = captureRegion ? Math.round(captureRegion.width * scaleX) : srcW;
-        let outH = captureRegion ? Math.round(captureRegion.height * scaleY) : srcH;
+        let outW = captureRegion ? Math.round(captureRegion.width * initScaleX) : initSrcW;
+        let outH = captureRegion ? Math.round(captureRegion.height * initScaleY) : initSrcH;
         outW = Math.max(64, outW - (outW % 2));
         outH = Math.max(64, outH - (outH % 2));
 
@@ -421,6 +480,8 @@
         const compCtx = compCanvas.getContext('2d', { alpha: false });
         const camPos = $('rec-webcam-pos').value || 'br';
         const camShape = $('rec-webcam-shape').value || 'round';
+        const showRing = !isAudioOnly && $('rec-cursor-ring').checked;
+        const ringColor = $('rec-ring-color').value || '#facc15';
 
         recState.zoomActive = false;
         recState.zoomLevel = 1;
@@ -429,48 +490,102 @@
 
         const renderFrame = () => {
           if (!recState.recording || recState.paused) return;
-          // 1) 计算裁剪框（逻辑屏幕坐标）
-          let rx = captureRegion ? captureRegion.x : 0;
-          let ry = captureRegion ? captureRegion.y : 0;
-          const rw = captureRegion ? captureRegion.width : dW;
-          const rh = captureRegion ? captureRegion.height : dH;
+          const hasLiveFrame = srcVideo.readyState >= 2 && srcVideo.videoWidth > 0 && srcVideo.videoHeight > 0;
+          const curSrcW = hasLiveFrame ? srcVideo.videoWidth : initSrcW;
+          const curSrcH = hasLiveFrame ? srcVideo.videoHeight : initSrcH;
 
-          if (captureRegion?.followMouse) {
-            const targetX = clamp(recState.cursor.x - rw / 2, 0, Math.max(0, dW - rw));
-            const targetY = clamp(recState.cursor.y - rh / 2, 0, Math.max(0, dH - rh));
-            recState.followPos.x += (targetX - recState.followPos.x) * 0.16;
-            recState.followPos.y += (targetY - recState.followPos.y) * 0.16;
-            rx = recState.followPos.x;
-            ry = recState.followPos.y;
-            const now = Date.now();
-            if (now - lastOverlayPush > 45) {
-              lastOverlayPush = now;
-              window.electronAPI?.recorderUpdateOverlayRegion?.({ x: Math.round(rx), y: Math.round(ry), width: rw, height: rh });
+          if (!hasLiveFrame) {
+            compCtx.fillStyle = '#0f172a';
+            compCtx.fillRect(0, 0, outW, outH);
+          } else if (isWindowMode) {
+            // 指定窗口模式：中途调整目标窗口大小时自动保持纵横比居中适配，不变形不裁边
+            compCtx.fillStyle = '#0b1120';
+            compCtx.fillRect(0, 0, outW, outH);
+            const targetZoom = recState.zoomActive ? 2.0 : 1.0;
+            recState.zoomLevel += (targetZoom - recState.zoomLevel) * 0.18;
+            if (Math.abs(targetZoom - recState.zoomLevel) < 0.005) recState.zoomLevel = targetZoom;
+
+            let sx = 0, sy = 0, sw = curSrcW, sh = curSrcH;
+            if (recState.zoomLevel > 1.01) {
+              sw = curSrcW / recState.zoomLevel;
+              sh = curSrcH / recState.zoomLevel;
+              sx = (curSrcW - sw) / 2;
+              sy = (curSrcH - sh) / 2;
+            }
+            const fit = Math.min(outW / sw, outH / sh);
+            const dw = Math.round(sw * fit);
+            const dh = Math.round(sh * fit);
+            const dx = Math.round((outW - dw) / 2);
+            const dy = Math.round((outH - dh) / 2);
+            compCtx.drawImage(srcVideo, sx, sy, sw, sh, dx, dy, dw, dh);
+          } else {
+            const scaleX = curSrcW / dW;
+            const scaleY = curSrcH / dH;
+            // 1) 计算裁剪框（逻辑屏幕坐标）
+            let rx = captureRegion ? captureRegion.x : 0;
+            let ry = captureRegion ? captureRegion.y : 0;
+            const rw = captureRegion ? captureRegion.width : dW;
+            const rh = captureRegion ? captureRegion.height : dH;
+
+            if (captureRegion?.followMouse) {
+              const targetX = clamp(recState.cursor.x - rw / 2, 0, Math.max(0, dW - rw));
+              const targetY = clamp(recState.cursor.y - rh / 2, 0, Math.max(0, dH - rh));
+              recState.followPos.x += (targetX - recState.followPos.x) * 0.16;
+              recState.followPos.y += (targetY - recState.followPos.y) * 0.16;
+              rx = recState.followPos.x;
+              ry = recState.followPos.y;
+              const now = Date.now();
+              if (now - lastOverlayPush > 45) {
+                lastOverlayPush = now;
+                window.electronAPI?.recorderUpdateOverlayRegion?.({ x: Math.round(rx), y: Math.round(ry), width: rw, height: rh });
+              }
+            }
+
+            // 2) F5 围绕鼠标平滑局部放大
+            const targetZoom = recState.zoomActive ? 2.0 : 1.0;
+            recState.zoomLevel += (targetZoom - recState.zoomLevel) * 0.18;
+            if (Math.abs(targetZoom - recState.zoomLevel) < 0.005) recState.zoomLevel = targetZoom;
+
+            let sx = rx * scaleX;
+            let sy = ry * scaleY;
+            let sw = rw * scaleX;
+            let sh = rh * scaleY;
+
+            if (recState.zoomLevel > 1.01) {
+              const zw = sw / recState.zoomLevel;
+              const zh = sh / recState.zoomLevel;
+              const focusX = clamp((recState.cursor.x - rx) * scaleX, 0, sw);
+              const focusY = clamp((recState.cursor.y - ry) * scaleY, 0, sh);
+              sx += clamp(focusX - zw / 2, 0, Math.max(0, sw - zw));
+              sy += clamp(focusY - zh / 2, 0, Math.max(0, sh - zh));
+              sw = zw;
+              sh = zh;
+            }
+
+            compCtx.drawImage(srcVideo, sx, sy, sw, sh, 0, 0, outW, outH);
+
+            // 2.5) 画内合成光标高亮光环（不遮挡真实桌面视线，零透明窗 60Hz 重绘开销）
+            if (showRing) {
+              const curPhysX = recState.cursor.x * scaleX;
+              const curPhysY = recState.cursor.y * scaleY;
+              if (curPhysX >= sx && curPhysX <= sx + sw && curPhysY >= sy && curPhysY <= sy + sh) {
+                const cx = ((curPhysX - sx) / sw) * outW;
+                const cy = ((curPhysY - sy) / sh) * outH;
+                const rad = Math.max(14, Math.round(22 * (outW / 1280)));
+                compCtx.save();
+                compCtx.beginPath();
+                compCtx.arc(cx, cy, rad, 0, Math.PI * 2);
+                compCtx.fillStyle = ringColor;
+                compCtx.globalAlpha = 0.28;
+                compCtx.fill();
+                compCtx.globalAlpha = 0.82;
+                compCtx.lineWidth = Math.max(2, Math.round(2.5 * (outW / 1280)));
+                compCtx.strokeStyle = ringColor;
+                compCtx.stroke();
+                compCtx.restore();
+              }
             }
           }
-
-          // 2) F5 围绕鼠标平滑局部放大
-          const targetZoom = recState.zoomActive ? 2.0 : 1.0;
-          recState.zoomLevel += (targetZoom - recState.zoomLevel) * 0.18;
-          if (Math.abs(targetZoom - recState.zoomLevel) < 0.005) recState.zoomLevel = targetZoom;
-
-          let sx = rx * scaleX;
-          let sy = ry * scaleY;
-          let sw = rw * scaleX;
-          let sh = rh * scaleY;
-
-          if (recState.zoomLevel > 1.01) {
-            const zw = sw / recState.zoomLevel;
-            const zh = sh / recState.zoomLevel;
-            const focusX = clamp((recState.cursor.x - rx) * scaleX, 0, sw);
-            const focusY = clamp((recState.cursor.y - ry) * scaleY, 0, sh);
-            sx += clamp(focusX - zw / 2, 0, Math.max(0, sw - zw));
-            sy += clamp(focusY - zh / 2, 0, Math.max(0, sh - zh));
-            sw = zw;
-            sh = zh;
-          }
-
-          compCtx.drawImage(srcVideo, sx, sy, sw, sh, 0, 0, outW, outH);
 
           // 3) 摄像头画中画叠加
           if (webcamVideo && webcamVideo.videoWidth > 0) {
@@ -501,7 +616,18 @@
           }
         };
 
-        // 使用固定间隔定时器驱动合成画布（即使主窗口最小化也不受 rAF 节流影响）
+        // 使用固定间隔定时器驱动合成画布（配合主进程 setBackgroundThrottling(false)，最小化也保持满帧）
+        renderFirstFrame = () => {
+          try {
+            if (srcVideo.readyState >= 2 && srcVideo.videoWidth > 0) {
+              compCtx.drawImage(srcVideo, 0, 0, srcVideo.videoWidth, srcVideo.videoHeight, 0, 0, outW, outH);
+            } else {
+              compCtx.fillStyle = '#0f172a';
+              compCtx.fillRect(0, 0, outW, outH);
+            }
+          } catch { }
+        };
+        renderFirstFrame();
         const canvasStream = compCanvas.captureStream(fps);
         recState.activeStreams.push(canvasStream);
         finalStream = new MediaStream([...canvasStream.getVideoTracks(), ...mixedAudioTracks]);
@@ -522,13 +648,21 @@
       recState.writtenBytes = 0;
       recState.chunkQueue = Promise.resolve();
 
-      // 7) 启动 MediaRecorder 分片流式写入
+      // 7) 启动 MediaRecorder 分片流式写入（按是否含音轨智能匹配编解码器，避免无声流报 opus 不兼容）
+      const hasAudioTrack = finalStream.getAudioTracks().length > 0;
       const mimeCandidates = isAudioOnly
         ? ['audio/webm;codecs=opus', 'audio/webm']
-        : ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+        : (hasAudioTrack
+          ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+          : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']);
       const mimeType = mimeCandidates.find(m => MediaRecorder.isTypeSupported(m)) || '';
       const bitrate = quality === 'high' ? 8000000 : (quality === 'compact' ? 2200000 : 4500000);
-      const mrOpts = { ...(mimeType ? { mimeType } : {}), ...(isAudioOnly ? { audioBitsPerSecond: 192000 } : { videoBitsPerSecond: bitrate, audioBitsPerSecond: 160000 }) };
+      const mrOpts = {
+        ...(mimeType ? { mimeType } : {}),
+        ...(isAudioOnly
+          ? { audioBitsPerSecond: 192000 }
+          : { videoBitsPerSecond: bitrate, ...(hasAudioTrack ? { audioBitsPerSecond: 160000 } : {}) }),
+      };
       const mr = new MediaRecorder(finalStream, mrOpts);
       recState.mediaRecorder = mr;
 
@@ -563,7 +697,8 @@
         enableF6Draw: !isAudioOnly && $('rec-enable-f6').checked,
       });
 
-      mr.start(1000);
+      if (typeof renderFirstFrame === 'function') renderFirstFrame();
+      mr.start(500);
 
       recState.clockTimer = setInterval(() => {
         const elapsed = recState.paused
@@ -596,7 +731,7 @@
     }
   }
 
-  function togglePauseRecording() {
+  function togglePauseRecording(fromToolbar = false) {
     if (!recState.recording || !recState.mediaRecorder) return;
     if (recState.paused) {
       recState.paused = false;
@@ -611,6 +746,9 @@
       recState.pauseStartMs = Date.now();
       try { if (recState.mediaRecorder.state === 'recording') recState.mediaRecorder.pause(); } catch { }
       $('rec-btn-pause').textContent = '▶ 继续';
+    }
+    if (!fromToolbar) {
+      window.electronAPI?.recorderSetPaused?.(recState.paused);
     }
   }
 
@@ -632,12 +770,14 @@
       if (mr && mr.state !== 'inactive') {
         await new Promise((resolve) => {
           mr.addEventListener('stop', resolve, { once: true });
+          try { if (mr.state === 'recording') mr.requestData(); } catch { }
           try { mr.stop(); } catch { resolve(); }
           setTimeout(resolve, 4000);
         });
       }
-      stopAllMediaHandles();
+      await new Promise(r => setTimeout(r, 80));
       await recState.chunkQueue;
+      stopAllMediaHandles();
 
       const res = await api('video/recorder-finalize', { sessionId: sid });
       recState.sessionId = '';
@@ -752,6 +892,8 @@
         renderTimeline();
         renderEditorCanvas();
       };
+      vid.onloadeddata = () => syncEditorCanvasSize();
+      setTimeout(syncEditorCanvasSize, 120);
       syncPropBar();
       renderTimeline();
     } catch (err) {
@@ -1326,8 +1468,8 @@
       btn.addEventListener('click', () => updateModeUI(btn.dataset.recMode));
     });
 
-    $('rec-btn-refresh-sources').addEventListener('click', loadSources);
-    $('rec-btn-refresh-win').addEventListener('click', loadSources);
+    $('rec-btn-refresh-sources').addEventListener('click', () => loadSources({ includeWindows: false }));
+    $('rec-btn-refresh-win').addEventListener('click', () => loadSources({ includeWindows: true }));
     $('rec-btn-refresh-history').addEventListener('click', loadRecoverableAndHistory);
 
     $('rec-btn-pick-region').addEventListener('click', async () => {
@@ -1360,7 +1502,7 @@
     });
 
     $('rec-btn-start').addEventListener('click', startRecording);
-    $('rec-btn-pause').addEventListener('click', togglePauseRecording);
+    $('rec-btn-pause').addEventListener('click', () => togglePauseRecording(false));
     $('rec-btn-stop').addEventListener('click', stopRecording);
 
     $('rec-recover-run').addEventListener('click', async () => {
@@ -1391,7 +1533,7 @@
       if (!ev) return;
       if (ev.type === 'stop') stopRecording();
       else if (ev.type === 'pause-toggle') {
-        if (!!ev.paused !== recState.paused) togglePauseRecording();
+        if (!!ev.paused !== recState.paused) togglePauseRecording(true);
       } else if (ev.type === 'zoom-toggle') {
         recState.zoomActive = !!ev.active;
       }
@@ -1832,6 +1974,28 @@
 
   window._vkdOnRecorderPanelOpen = onRecorderPanelOpen;
   window._vkdOpenQuickEditor = openQuickEditor;
+  window._vkdRecorderController = {
+    startRecording,
+    stopRecording,
+    togglePauseRecording,
+    setOutputDir: (dir) => { recState.outputDir = dir; if ($('rec-output-dir')) $('rec-output-dir').value = dir; },
+    getState: () => ({
+      recording: recState.recording,
+      paused: recState.paused,
+      writtenBytes: recState.writtenBytes,
+      view: recState.view,
+      editorFile: ed.filepath,
+      editorDuration: ed.duration,
+      lastExportPath: ed.lastExportPath,
+    }),
+    runExport,
+    setExportMode: (m) => { ed.exportMode = m; },
+    addTestEdits: () => {
+      ed.blurs.push({ id: uid('bl'), x: 0.1, y: 0.1, w: 0.25, h: 0.2, style: 'mosaic', strength: 65, start: 0, end: ed.duration });
+      ed.anns.push({ id: uid('ann'), kind: 'step', x: 0.3, y: 0.3, stepNum: 1, color: '#ef4444', start: 0, end: ed.duration });
+      ed.anns.push({ id: uid('ann'), kind: 'text', x: 0.35, y: 0.3, text: '真机实测标注', color: '#38bdf8', fontSize: 28, start: 0, end: ed.duration });
+    },
+  };
 
   function boot() {
     if (!$('panel-recorder')) return;

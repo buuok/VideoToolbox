@@ -109,56 +109,77 @@ function removeRecentRecording(filepath) {
     return { ok: true };
 }
 
-/** 枚举显示器与桌面/窗口捕获源（过滤掉本工具自身的浮层窗口） */
-async function listCaptureSources() {
+/** 枚举显示器与桌面/窗口捕获源（默认仅用 screen.getAllDisplays <1ms 瞬时返回，按需枚举窗口缩略图） */
+async function listCaptureSources(options = {}) {
     const { screen, desktopCapturer } = require('electron');
-    const displays = screen.getAllDisplays().map((d, idx) => ({
-        id: String(d.id),
-        index: idx,
-        label: idx === 0 ? `主显示器 ${d.bounds.width}×${d.bounds.height}` : `显示器 ${idx + 1} (${d.bounds.width}×${d.bounds.height})`,
-        bounds: d.bounds,
-        workArea: d.workArea,
-        scaleFactor: d.scaleFactor || 1,
-        isPrimary: d.id === screen.getPrimaryDisplay().id,
-    }));
-
-    const sources = await desktopCapturer.getSources({
-        types: ['screen', 'window'],
-        thumbnailSize: { width: 320, height: 180 },
-        fetchWindowIcons: true,
+    const includeWindows = !!(options && (options.includeWindows || options.include_windows));
+    const snapDim = (val, sf) => {
+        const raw = val * sf;
+        return sf > 1.01 ? Math.round(raw / 2) * 2 : Math.round(raw);
+    };
+    const displays = screen.getAllDisplays().map((d, idx) => {
+        const sf = d.scaleFactor || 1;
+        const physW = snapDim(d.bounds.width, sf);
+        const physH = snapDim(d.bounds.height, sf);
+        const scaleTag = sf > 1.01 ? ` (${Math.round(sf * 100)}%)` : '';
+        return {
+            id: String(d.id),
+            index: idx,
+            label: idx === 0 ? `主显示器 ${physW}×${physH}${scaleTag}` : `显示器 ${idx + 1} (${physW}×${physH}${scaleTag})`,
+            bounds: d.bounds,
+            workArea: d.workArea,
+            scaleFactor: sf,
+            physicalWidth: physW,
+            physicalHeight: physH,
+            isPrimary: d.id === screen.getPrimaryDisplay().id,
+        };
     });
 
-    const excludedNames = new Set(['VideoToolbox-Region', 'VideoToolbox-Overlay', 'VideoToolbox-Toolbar']);
-    const screens = [];
+    const screens = displays.map((d) => ({
+        id: `display:${d.id}`,
+        name: d.label,
+        displayId: d.id,
+        thumbnail: '',
+        appIcon: '',
+    }));
     const windows = [];
 
-    for (const src of sources) {
-        if (excludedNames.has(src.name)) continue;
-        const entry = {
-            id: src.id,
-            name: src.name || '未命名',
-            displayId: String(src.display_id || ''),
-            thumbnail: src.thumbnail && !src.thumbnail.isEmpty() ? src.thumbnail.toDataURL() : '',
-            appIcon: src.appIcon && !src.appIcon.isEmpty() ? src.appIcon.toDataURL() : '',
-        };
-        if (src.id.startsWith('screen:')) screens.push(entry);
-        else if (src.name && src.name.trim()) windows.push(entry);
+    if (includeWindows) {
+        const sources = await desktopCapturer.getSources({
+            types: ['window'],
+            thumbnailSize: { width: 320, height: 180 },
+            fetchWindowIcons: true,
+        });
+        const excludedNames = new Set(['VideoToolbox-Region', 'VideoToolbox-Overlay', 'VideoToolbox-Toolbar']);
+        for (const src of sources) {
+            if (excludedNames.has(src.name)) continue;
+            if (src.name && src.name.trim()) {
+                windows.push({
+                    id: src.id,
+                    name: src.name,
+                    displayId: String(src.display_id || ''),
+                    thumbnail: src.thumbnail && !src.thumbnail.isEmpty() ? src.thumbnail.toDataURL() : '',
+                    appIcon: src.appIcon && !src.appIcon.isEmpty() ? src.appIcon.toDataURL() : '',
+                });
+            }
+        }
     }
 
     return { displays, screens, windows };
 }
 
 /** 记录即将调用 getDisplayMedia 的用户选择源（15 秒有效期） */
-function armDisplayCapture({ sourceId = '', captureSystemAudio = true } = {}) {
+function armDisplayCapture({ sourceId = '', displayId = '', captureSystemAudio = true } = {}) {
     pendingDisplaySelection = {
         sourceId: String(sourceId || ''),
+        displayId: String(displayId || ''),
         captureSystemAudio: !!captureSystemAudio,
         expiresAt: Date.now() + 15000,
     };
     return { ok: true };
 }
 
-/** 供 main.js session.setDisplayMediaRequestHandler 调用 */
+/** 供 main.js session.setDisplayMediaRequestHandler 调用（零缩略图极速匹配） */
 async function handleDisplayMediaRequest(request, callback) {
     try {
         const { desktopCapturer } = require('electron');
@@ -166,8 +187,18 @@ async function handleDisplayMediaRequest(request, callback) {
             ? pendingDisplaySelection
             : null;
         pendingDisplaySelection = null;
-        const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
-        let chosen = sel?.sourceId ? sources.find(s => s.id === sel.sourceId) : null;
+        const needWindow = !!(sel?.sourceId && sel.sourceId.startsWith('window:'));
+        const sources = await desktopCapturer.getSources({
+            types: needWindow ? ['window', 'screen'] : ['screen'],
+            thumbnailSize: { width: 0, height: 0 },
+        });
+        let chosen = null;
+        if (sel?.sourceId && !sel.sourceId.startsWith('display:')) {
+            chosen = sources.find(s => s.id === sel.sourceId) || null;
+        }
+        if (!chosen && sel?.displayId) {
+            chosen = sources.find(s => s.id.startsWith('screen:') && String(s.display_id || '') === sel.displayId) || null;
+        }
         if (!chosen) chosen = sources.find(s => s.id.startsWith('screen:')) || sources[0];
         if (!chosen) {
             callback({});
@@ -582,14 +613,17 @@ function startRecordingUi(options = {}, mainWebContents = null) {
         : { x: 0, y: 0, width: db.width, height: db.height };
 
     const audioOnly = !!options.audioOnly;
+    const isSmoke = process.env.VIDEOKIT_RECOVERY_SMOKE === '1';
+    const needOverlay = !audioOnly && (options.showBorder || options.enableF6Draw !== false);
 
     let overlayWin = null;
-    if (!audioOnly) {
+    if (needOverlay) {
         overlayWin = new BrowserWindow({
             x: db.x,
             y: db.y,
             width: db.width,
             height: db.height,
+            show: !isSmoke,
             title: 'VideoToolbox-Overlay',
             frame: false,
             transparent: true,
@@ -606,7 +640,7 @@ function startRecordingUi(options = {}, mainWebContents = null) {
                 sandbox: true,
             },
         });
-        overlayWin.setAlwaysOnTop(true, 'screen-saver');
+        if (!isSmoke) overlayWin.setAlwaysOnTop(true, 'screen-saver');
         overlayWin.setIgnoreMouseEvents(true, { forward: true });
         overlayWin.loadFile(path.join(__dirname, '..', '..', 'dist', 'recorder-overlay.html'), {
             query: {
@@ -614,8 +648,8 @@ function startRecordingUi(options = {}, mainWebContents = null) {
                 ry: String(region.y),
                 rw: String(region.width),
                 rh: String(region.height),
-                border: options.showBorder !== false ? '1' : '0',
-                ring: options.showCursorRing ? '1' : '0',
+                border: options.showBorder ? '1' : '0',
+                ring: '0',
                 ringColor: String(options.ringColor || '#facc15'),
                 ringRadius: String(Math.max(12, Math.min(48, parseInt(options.ringRadius, 10) || 22))),
             },
@@ -632,6 +666,7 @@ function startRecordingUi(options = {}, mainWebContents = null) {
         y: tbY,
         width: tbWidth,
         height: tbHeight,
+        show: !isSmoke,
         title: 'VideoToolbox-Toolbar',
         frame: false,
         transparent: true,
@@ -647,7 +682,7 @@ function startRecordingUi(options = {}, mainWebContents = null) {
             sandbox: true,
         },
     });
-    toolbarWin.setAlwaysOnTop(true, 'screen-saver');
+    if (!isSmoke) toolbarWin.setAlwaysOnTop(true, 'screen-saver');
     // 关键：Windows 10/11 原生防录屏排除，浮动控制条本身不会出现在录制的视频中
     try { toolbarWin.setContentProtection(true); } catch { }
     toolbarWin.loadFile(path.join(__dirname, '..', '..', 'dist', 'recorder-toolbar.html'), {
@@ -685,7 +720,7 @@ function startRecordingUi(options = {}, mainWebContents = null) {
 
     ipcMain.on('recorder-ui:action', onToolbarAction);
 
-    // 60Hz 原生鼠标位置泵（供区域跟随鼠标、F5 局部缩放、光标光环使用）
+    // 60Hz 原生鼠标位置泵（直接送入主渲染合成画布，供区域跟随鼠标、F5 局部缩放、画内光标光环使用，零全屏透明窗重绘开销）
     const cursorTimer = setInterval(() => {
         if (!activeRecorderUi) return;
         try {
@@ -700,9 +735,6 @@ function startRecordingUi(options = {}, mainWebContents = null) {
                 displayWidth: db.width,
                 displayHeight: db.height,
             });
-            if (overlayWin && !overlayWin.isDestroyed() && options.showCursorRing) {
-                overlayWin.webContents.send('recorder-ui:cursor', { x: relX, y: relY });
-            }
         } catch { }
     }, 16);
 
@@ -719,6 +751,13 @@ function startRecordingUi(options = {}, mainWebContents = null) {
             if (globalShortcut.register('F6', () => setDrawMode(!activeRecorderUi?.drawMode))) registeredKeys.push('F6');
         } catch { }
     }
+
+    // 关闭主窗口后台定时器节流，确保最小化录制时仍稳定维持 30/60fps 满帧合成
+    try {
+        if (mainWebContents && !mainWebContents.isDestroyed()) {
+            mainWebContents.setBackgroundThrottling(false);
+        }
+    } catch { }
 
     activeRecorderUi = {
         overlayWin,
@@ -750,10 +789,31 @@ function updateRecordingOverlayRegion(region) {
     activeRecorderUi.overlayWin.webContents.send('recorder-ui:region-update', region);
 }
 
+function setRecordingPaused(paused) {
+    if (!activeRecorderUi) return { ok: false };
+    const next = !!paused;
+    if (next !== activeRecorderUi.paused) {
+        activeRecorderUi.paused = next;
+        if (next) {
+            activeRecorderUi.pauseStartMs = Date.now();
+        } else if (activeRecorderUi.pauseStartMs > 0) {
+            activeRecorderUi.pausedAccumMs += (Date.now() - activeRecorderUi.pauseStartMs);
+            activeRecorderUi.pauseStartMs = 0;
+        }
+        syncToolbarState();
+    }
+    return { ok: true, paused: activeRecorderUi.paused };
+}
+
 function stopRecordingUi() {
     if (!activeRecorderUi) return { ok: true };
     const ui = activeRecorderUi;
     activeRecorderUi = null;
+    try {
+        if (ui.mainWebContents && !ui.mainWebContents.isDestroyed()) {
+            ui.mainWebContents.setBackgroundThrottling(true);
+        }
+    } catch { }
     try { clearInterval(ui.cursorTimer); } catch { }
     try { clearInterval(ui.clockTimer); } catch { }
     try {
@@ -783,6 +843,7 @@ module.exports = {
     openRegionSelector,
     startRecordingUi,
     updateRecordingOverlayRegion,
+    setRecordingPaused,
     stopRecordingUi,
     assertValidSessionId,
     getStagingDir,

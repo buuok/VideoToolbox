@@ -20,7 +20,7 @@ function sanitizeErrorMessage(raw) {
 async function routeApiCall(endpoint, data = {}) {
     switch (endpoint) {
         case 'health':
-            return { status: 'ok', app: 'VideoToolbox', version: '3.2.1' };
+            return { status: 'ok', app: 'VideoToolbox', version: '3.2.2' };
 
         case 'open-folder':
             return await settingsService.openFolder(data.path);
@@ -535,7 +535,7 @@ async function routeApiCall(endpoint, data = {}) {
         }
 
         case 'video/recorder-sources':
-            return await require('./services/screenRecorder').listCaptureSources();
+            return await require('./services/screenRecorder').listCaptureSources(data || {});
 
         case 'video/recorder-arm':
             return require('./services/screenRecorder').armDisplayCapture(data || {});

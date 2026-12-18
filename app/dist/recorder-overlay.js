@@ -74,13 +74,13 @@
   function render() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // 录屏区域外侧 3px 红色虚线框（位于录屏区域外，不会被录进画面）
-    if (showBorder && (region.w < canvas.width - 6 || region.h < canvas.height - 6)) {
+    // 录屏区域外侧 3px 红色虚线框（严格绘制在 region 外侧，不向内夹取，确保绝不录进画面）
+    if (showBorder && (region.w < canvas.width - 4 || region.h < canvas.height - 4)) {
       ctx.save();
       ctx.strokeStyle = drawMode ? '#facc15' : 'rgba(239, 68, 68, 0.92)';
       ctx.lineWidth = 2.5;
       ctx.setLineDash([8, 6]);
-      ctx.strokeRect(Math.max(1, region.x - 3), Math.max(1, region.y - 3), Math.min(canvas.width - 2, region.w + 6), Math.min(canvas.height - 2, region.h + 6));
+      ctx.strokeRect(region.x - 3, region.y - 3, region.w + 6, region.h + 6);
       ctx.restore();
     }
 

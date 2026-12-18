@@ -2361,8 +2361,9 @@
         for (const p of paths) {
           if (window.electronAPI?.isDirectory?.(p) && window.electronAPI?.fsReaddir && window.electronAPI?.pathJoin) {
             const entries = (window.electronAPI.fsReaddir(p) || [])
-              .filter(en => en.isFile)
-              .map(en => en.name)
+              .filter(en => typeof en === 'string' ? true : !!en?.isFile)
+              .map(en => typeof en === 'string' ? en : en.name)
+              .filter(Boolean)
               .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
             for (const name of entries) expanded.push(window.electronAPI.pathJoin(p, name));
           } else {

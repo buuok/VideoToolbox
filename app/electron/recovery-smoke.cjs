@@ -70,6 +70,66 @@ app.on('web-contents-created', (_event, contents) => {
           if (!guideOk) throw new Error('Guide modal verification failed');
           await new Promise(resolve => setTimeout(resolve, 350));
         }
+        if (process.env.VIDEOKIT_SMOKE_TEST_LIVE_RECORD === '1') {
+          const recOutDir = path.join(process.env.VIDEOKIT_RECOVERY_DATA, 'live-rec-out');
+          fs.mkdirSync(recOutDir, { recursive: true });
+          const liveRecReport = await contents.executeJavaScript(`(async () => {
+            const outDir = ${JSON.stringify(recOutDir)};
+            window.DownloaderPro.switchPanel('recorder');
+            await new Promise(r => setTimeout(r, 700));
+            const dispOpt = document.querySelector('#rec-display-select option');
+            const displayLabel = dispOpt ? dispOpt.textContent : '';
+            document.getElementById('rec-countdown').value = '0';
+            document.getElementById('rec-fps').value = '15';
+            document.getElementById('rec-output-dir').value = outDir;
+            // 直接覆盖输出目录并测试默认勾选（含系统内录 + 光标光环 + F5/F6 + 最小化录制）
+            const ctrl = window._vkdRecorderController;
+            if (!ctrl) throw new Error('Missing _vkdRecorderController');
+            ctrl.setOutputDir?.(outDir);
+            await ctrl.startRecording();
+            const stStart = ctrl.getState();
+            if (!stStart.recording) throw new Error('Recording failed to enter active state');
+            await new Promise(r => setTimeout(r, 1300));
+            ctrl.togglePauseRecording(false);
+            await new Promise(r => setTimeout(r, 350));
+            ctrl.togglePauseRecording(false);
+            await new Promise(r => setTimeout(r, 1400));
+            await ctrl.stopRecording();
+            const stAfterStop = ctrl.getState();
+            if (!stAfterStop.editorFile || stAfterStop.view !== 'editor') {
+              throw new Error('Did not auto-enter quick editor after recording: ' + JSON.stringify(stAfterStop));
+            }
+            // 在快编中加入马赛克打码 + 步骤圆标 ① + 中文标注，并分别导出高清 MP4、省流极小 MP4 与高清 GIF
+            ctrl.addTestEdits();
+            ctrl.setExportMode('mp4');
+            await ctrl.runExport();
+            const exportedMp4 = ctrl.getState().lastExportPath;
+            ctrl.setExportMode('mp4_compact');
+            await ctrl.runExport();
+            const exportedCompactMp4 = ctrl.getState().lastExportPath;
+            ctrl.setExportMode('gif');
+            await ctrl.runExport();
+            const exportedGif = ctrl.getState().lastExportPath;
+            return {
+              ok: true,
+              displayLabel,
+              recordedMp4: stAfterStop.editorFile,
+              recordedDuration: stAfterStop.editorDuration,
+              exportedMp4,
+              exportedCompactMp4,
+              exportedGif,
+            };
+          })()`);
+          report.liveRecord = liveRecReport;
+          if (!liveRecReport?.ok
+            || !liveRecReport.displayLabel
+            || !fs.existsSync(liveRecReport.recordedMp4) || fs.statSync(liveRecReport.recordedMp4).size < 2048
+            || !fs.existsSync(liveRecReport.exportedMp4) || fs.statSync(liveRecReport.exportedMp4).size < 2048
+            || !fs.existsSync(liveRecReport.exportedCompactMp4) || fs.statSync(liveRecReport.exportedCompactMp4).size < 2048
+            || !fs.existsSync(liveRecReport.exportedGif) || fs.statSync(liveRecReport.exportedGif).size < 1024) {
+            throw new Error('Live screen recording / quick-editor export verification failed: ' + JSON.stringify(liveRecReport));
+          }
+        }
         if (process.env.VIDEOKIT_RECOVERY_OFFSCREEN === '1') {
           fs.writeFileSync(path.join(process.env.VIDEOKIT_RECOVERY_DATA, 'downloader-smoke.png'), (await contents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG());
         }

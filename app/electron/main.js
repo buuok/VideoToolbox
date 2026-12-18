@@ -224,7 +224,11 @@ function registerDownloaderIpc() {
                 event.returnValue = [];
                 return;
             }
-            event.returnValue = fs.readdirSync(real).slice(0, 1000);
+            event.returnValue = fs.readdirSync(real, { withFileTypes: true }).slice(0, 1000).map(d => ({
+                name: d.name,
+                isFile: d.isFile(),
+                isDirectory: d.isDirectory(),
+            }));
         } catch {
             event.returnValue = [];
         }
@@ -496,12 +500,15 @@ function registerDownloaderIpc() {
     handleTrusted('recorder:stop-ui', () => {
         return require('./services/screenRecorder').stopRecordingUi();
     });
+    handleTrusted('recorder:set-paused', (_event, paused) => {
+        return require('./services/screenRecorder').setRecordingPaused(!!paused);
+    });
     handleTrusted('recorder:window-minimize', () => {
-        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+        if (mainWindow && !mainWindow.isDestroyed() && process.env.VIDEOKIT_RECOVERY_SMOKE !== '1') mainWindow.minimize();
         return { ok: true };
     });
     handleTrusted('recorder:window-restore', () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow && !mainWindow.isDestroyed() && process.env.VIDEOKIT_RECOVERY_SMOKE !== '1') {
             if (mainWindow.isMinimized()) mainWindow.restore();
             mainWindow.show();
             mainWindow.focus();
@@ -592,15 +599,21 @@ app.on('second-instance', () => {
 app.whenReady().then(() => {
     try {
         const RECORDER_ALLOWED_PERMS = new Set(['media', 'display-capture', 'audioCapture']);
+        const isTrustedMainOrWorker = (wc) => {
+            if (!wc || wc.isDestroyed?.()) return false;
+            if (isTrustedWebContents(wc)) return true;
+            const u = typeof wc.getURL === 'function' ? wc.getURL() : '';
+            return isTrustedRendererUrl(u, { packaged: app.isPackaged });
+        };
         session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => {
-            cb(!!(wc && isTrustedWebContents(wc) && RECORDER_ALLOWED_PERMS.has(perm)));
+            cb(!!(isTrustedMainOrWorker(wc) && RECORDER_ALLOWED_PERMS.has(perm)));
         });
         session.defaultSession.setPermissionCheckHandler((wc, perm) => {
-            return !!(wc && isTrustedWebContents(wc) && RECORDER_ALLOWED_PERMS.has(perm));
+            return !!(isTrustedMainOrWorker(wc) && RECORDER_ALLOWED_PERMS.has(perm));
         });
         if (typeof session.defaultSession.setDisplayMediaRequestHandler === 'function') {
             session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
-                if (!isTrustedRendererUrl(request?.frame?.url || '')) {
+                if (!isTrustedRendererUrl(request?.frame?.url || '', { packaged: app.isPackaged })) {
                     callback({});
                     return;
                 }

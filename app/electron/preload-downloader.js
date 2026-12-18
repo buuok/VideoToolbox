@@ -158,6 +158,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     recorderStartUi: (opts) => ipcRenderer.invoke('recorder:start-ui', opts || {}),
     recorderUpdateOverlayRegion: (region) => ipcRenderer.send('recorder:update-overlay-region', region),
     recorderStopUi: () => ipcRenderer.invoke('recorder:stop-ui'),
+    recorderSetPaused: (paused) => ipcRenderer.invoke('recorder:set-paused', !!paused).catch(() => {}),
     recorderMinimizeMain: () => ipcRenderer.invoke('recorder:window-minimize').catch(() => {}),
     recorderRestoreMain: () => ipcRenderer.invoke('recorder:window-restore').catch(() => {}),
 

@@ -12,7 +12,7 @@ const tls = require('tls');
 const { getEdition } = require('./edition');
 
 const DEFAULT_REPO = 'buuok/VideoToolbox';
-const DEFAULT_VERSION = '3.2.1';
+const DEFAULT_VERSION = '3.2.2';
 
 function normalizeRepo(raw) {
     const val = String(raw || DEFAULT_REPO).trim();
