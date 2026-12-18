@@ -1903,14 +1903,17 @@
   };
 
   function switchMainPanel(panel) {
-    state.panel = (panel === 'compress' || panel === 'tools') ? panel : 'download';
+    state.panel = (panel === 'compress' || panel === 'tools' || panel === 'recorder') ? panel : 'download';
     $('panel-download').style.display = state.panel === 'download' ? '' : 'none';
     $('panel-compress').style.display = state.panel === 'compress' ? '' : 'none';
+    if ($('panel-recorder')) $('panel-recorder').style.display = state.panel === 'recorder' ? '' : 'none';
     if ($('panel-tools')) $('panel-tools').style.display = state.panel === 'tools' ? '' : 'none';
     $('nav-download').classList.toggle('active', state.panel === 'download');
     $('nav-compress').classList.toggle('active', state.panel === 'compress');
+    if ($('nav-recorder')) $('nav-recorder').classList.toggle('active', state.panel === 'recorder');
     if ($('nav-tools')) $('nav-tools').classList.toggle('active', state.panel === 'tools');
     if (state.panel === 'compress' && !state.gpuInfo) loadGpuInfo();
+    if (state.panel === 'recorder') window._vkdOnRecorderPanelOpen?.();
   }
 
   async function loadGpuInfo() {
@@ -2399,6 +2402,12 @@
           return;
         }
 
+        // 2.5) 当前处于「录屏快编」页：拖入本地视频直接加载进录后快编工作室
+        if (state.panel === 'recorder' && videos.length && typeof window._vkdOpenQuickEditor === 'function') {
+          window._vkdOpenQuickEditor(videos[0]);
+          return;
+        }
+
         // 3) 下载页 / 压缩页拖入本地视频：直接送入智能压缩队列
         if (videos.length) {
           switchMainPanel('compress');
@@ -2649,6 +2658,7 @@
     loadNetSettings,
     openDrawer,
     runQuickNetCheck,
+    enqueueCompressFiles,
   };
 
   window.DownloaderPro = {

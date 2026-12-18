@@ -49,7 +49,7 @@ app.on('web-contents-created', (_event, contents) => {
           engine: await window.electronAPI.apiCall('video/engine-info', {})
         }))()`);
         const isolatedAutosave = ui.autosave?.startsWith(process.env.VIDEOKIT_RECOVERY_DATA + path.sep);
-        if (process.env.VIDEOKIT_SMOKE_PANEL === 'compress' || process.env.VIDEOKIT_SMOKE_PANEL === 'tools') {
+        if (process.env.VIDEOKIT_SMOKE_PANEL === 'compress' || process.env.VIDEOKIT_SMOKE_PANEL === 'tools' || process.env.VIDEOKIT_SMOKE_PANEL === 'recorder') {
           const panel = JSON.stringify(process.env.VIDEOKIT_SMOKE_PANEL);
           await contents.executeJavaScript(`window.DownloaderPro && window.DownloaderPro.switchPanel && window.DownloaderPro.switchPanel(${panel})`);
           await new Promise(resolve => setTimeout(resolve, 600));

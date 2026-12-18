@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline';">
+  <title>VideoToolbox-Region</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; cursor: crosshair; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+    #mask { position: fixed; inset: 0; width: 100%; height: 100%; }
+    #hint {
+      position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.92); color: #f8fafc; border: 1px solid rgba(99, 102, 241, 0.55);
+      border-radius: 12px; padding: 8px 14px; font-size: 13px; display: flex; align-items: center; gap: 8px;
+      box-shadow: 0 12px 28px rgba(0,0,0,0.45); backdrop-filter: blur(8px); cursor: default;
+    }
+    .preset-btn {
+      background: rgba(51, 65, 85, 0.85); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.35);
+      border-radius: 7px; padding: 3px 9px; font-size: 12px; cursor: pointer;
+    }
+    .preset-btn:hover { background: #3b82f6; border-color: #60a5fa; color: #fff; }
+    #confirm-bar {
+      position: fixed; display: none; gap: 8px; align-items: center;
+      background: rgba(15, 23, 42, 0.95); color: #f8fafc; border: 1px solid rgba(96, 165, 250, 0.6);
+      border-radius: 10px; padding: 6px 10px; box-shadow: 0 10px 24px rgba(0,0,0,0.5); cursor: default;
+    }
+    #dim-label { font-size: 12px; color: #93c5fd; font-variant-numeric: tabular-nums; padding-right: 4px; }
+    .act-btn {
+      border: none; border-radius: 7px; padding: 5px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .act-ok { background: #2563eb; color: #fff; }
+    .act-ok:hover { background: #3b82f6; }
+    .act-cancel { background: rgba(71, 85, 105, 0.9); color: #e2e8f0; }
+    .act-cancel:hover { background: #dc2626; color: #fff; }
+  </style>
+</head>
+<body>
+  <canvas id="mask"></canvas>
+  <div id="hint">
+    <span>拖动鼠标框选录屏区域，或快捷预设：</span>
+    <button class="preset-btn" data-w="1920" data-h="1080">1080p</button>
+    <button class="preset-btn" data-w="1280" data-h="720">720p</button>
+    <button class="preset-btn" data-w="800" data-h="600">800×600</button>
+    <button class="preset-btn" data-w="720" data-h="1280">竖屏 9:16</button>
+    <button class="preset-btn" id="btn-cancel-top">Esc 取消</button>
+  </div>
+  <div id="confirm-bar">
+    <span id="dim-label">0 × 0</span>
+    <button class="act-btn act-ok" id="btn-ok">确认选区 (Enter)</button>
+    <button class="act-btn act-cancel" id="btn-cancel">取消</button>
+  </div>
+  <script src="./recorder-region.js"></script>
+</body>
+</html>

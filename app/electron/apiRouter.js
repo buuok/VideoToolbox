@@ -20,7 +20,7 @@ function sanitizeErrorMessage(raw) {
 async function routeApiCall(endpoint, data = {}) {
     switch (endpoint) {
         case 'health':
-            return { status: 'ok', app: 'VideoToolbox', version: '3.1.5' };
+            return { status: 'ok', app: 'VideoToolbox', version: '3.2.0' };
 
         case 'open-folder':
             return await settingsService.openFolder(data.path);
@@ -531,6 +531,54 @@ async function routeApiCall(endpoint, data = {}) {
                         } catch { /* window closed */ }
                     }
                 },
+            });
+        }
+
+        case 'video/recorder-sources':
+            return await require('./services/screenRecorder').listCaptureSources();
+
+        case 'video/recorder-arm':
+            return require('./services/screenRecorder').armDisplayCapture(data || {});
+
+        case 'video/recorder-pick-region':
+            return await require('./services/screenRecorder').openRegionSelector(data || {});
+
+        case 'video/recorder-start':
+            return require('./services/screenRecorder').startStagingSession(data || {});
+
+        case 'video/recorder-finalize':
+            return await require('./services/screenRecorder').finalizeStagingSession(data?.session_id || data?.sessionId, data || {});
+
+        case 'video/recorder-recoverable':
+            return { sessions: require('./services/screenRecorder').listRecoverableSessions() };
+
+        case 'video/recorder-recover':
+            return await require('./services/screenRecorder').recoverStagingSession(data?.session_id || data?.sessionId, data || {});
+
+        case 'video/recorder-discard':
+            return await require('./services/screenRecorder').discardStagingSession(data?.session_id || data?.sessionId);
+
+        case 'video/recorder-history':
+            return { items: require('./services/screenRecorder').listRecentRecordings() };
+
+        case 'video/recorder-history-remove':
+            return require('./services/screenRecorder').removeRecentRecording(data?.filepath || '');
+
+        case 'video/editor-probe':
+            return await require('./services/quickVideoEditor').probeEditorVideo(data?.input_path || data?.inputPath || '');
+
+        case 'video/editor-cancel':
+            return require('./services/quickVideoEditor').cancelEditorJob(data?.job_id || data?.jobId || '');
+
+        case 'video/editor-export': {
+            const { BrowserWindow: BW } = require('electron');
+            const editor = require('./services/quickVideoEditor');
+            return await editor.exportEditedVideo(data || {}, (payload) => {
+                for (const win of BW.getAllWindows()) {
+                    try {
+                        if (!win.isDestroyed()) win.webContents.send('video-editor-progress', payload);
+                    } catch { }
+                }
             });
         }
 

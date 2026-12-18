@@ -9,7 +9,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, protocol, session
 const path = require('path');
 const fs = require('fs');
 const { Readable } = require('stream');
-const { assertTrustedRenderer, isTrustedRendererUrl } = require('./services/trustedRenderer');
+const { assertTrustedRenderer, isTrustedRendererUrl, isTrustedWebContents } = require('./services/trustedRenderer');
 const { registerApiHandlers } = require('./apiRouter');
 
 function handleTrusted(channel, listener) {
@@ -480,6 +480,35 @@ function registerDownloaderIpc() {
         return { success: true, filePath: result.filePath };
     });
 
+    // 录屏快编：分片流式写盘、浮层/画板/热键生命周期与主窗最小化恢复
+    handleTrusted('recorder:append-chunk', async (_event, sessionId, chunk) => {
+        return await require('./services/screenRecorder').appendStagingChunk(sessionId, chunk);
+    });
+    handleTrusted('recorder:start-ui', (event, opts) => {
+        return require('./services/screenRecorder').startRecordingUi(opts || {}, event.sender);
+    });
+    ipcMain.on('recorder:update-overlay-region', (event, region) => {
+        try {
+            assertTrustedRenderer(event);
+            require('./services/screenRecorder').updateRecordingOverlayRegion(region);
+        } catch { }
+    });
+    handleTrusted('recorder:stop-ui', () => {
+        return require('./services/screenRecorder').stopRecordingUi();
+    });
+    handleTrusted('recorder:window-minimize', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+        return { ok: true };
+    });
+    handleTrusted('recorder:window-restore', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+        }
+        return { ok: true };
+    });
+
     handleTrusted('get-downloads-path', async () => {
         try { return require('./services/outputRoot').defaultOutputRoot(); } catch { return null; }
     });
@@ -563,8 +592,22 @@ app.on('second-instance', () => {
 
 app.whenReady().then(() => {
     try {
-        session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
-        session.defaultSession.setPermissionCheckHandler(() => false);
+        const RECORDER_ALLOWED_PERMS = new Set(['media', 'display-capture', 'audioCapture']);
+        session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => {
+            cb(!!(wc && isTrustedWebContents(wc) && RECORDER_ALLOWED_PERMS.has(perm)));
+        });
+        session.defaultSession.setPermissionCheckHandler((wc, perm) => {
+            return !!(wc && isTrustedWebContents(wc) && RECORDER_ALLOWED_PERMS.has(perm));
+        });
+        if (typeof session.defaultSession.setDisplayMediaRequestHandler === 'function') {
+            session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+                if (!isTrustedRendererUrl(request?.frame?.url || '')) {
+                    callback({});
+                    return;
+                }
+                require('./services/screenRecorder').handleDisplayMediaRequest(request, callback);
+            });
+        }
     } catch (_) { }
 
     protocol.handle('local-media', async (request) => {
@@ -686,6 +729,10 @@ app.whenReady().then(() => {
     registerDownloaderIpc();
     registerApiHandlers();
     createWindow();
+});
+
+app.on('before-quit', () => {
+    try { require('./services/screenRecorder').stopRecordingUi(); } catch { }
 });
 
 app.on('window-all-closed', () => {

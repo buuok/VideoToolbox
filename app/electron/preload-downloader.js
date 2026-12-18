@@ -133,6 +133,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('video-tool-progress', handler);
         return () => ipcRenderer.removeListener('video-tool-progress', handler);
     },
+    onVideoEditorProgress: (callback) => {
+        const handler = (_e, data) => callback(data);
+        ipcRenderer.on('video-editor-progress', handler);
+        return () => ipcRenderer.removeListener('video-editor-progress', handler);
+    },
+    onRecorderUiEvent: (callback) => {
+        const handler = (_e, data) => callback(data);
+        ipcRenderer.on('recorder:ui-event', handler);
+        return () => ipcRenderer.removeListener('recorder:ui-event', handler);
+    },
+    onRecorderCursor: (callback) => {
+        const handler = (_e, data) => callback(data);
+        ipcRenderer.on('recorder:cursor', handler);
+        return () => ipcRenderer.removeListener('recorder:cursor', handler);
+    },
+
+    recorderAppendChunk: (sessionId, chunk) => ipcRenderer.invoke('recorder:append-chunk', sessionId, chunk),
+    recorderStartUi: (opts) => ipcRenderer.invoke('recorder:start-ui', opts || {}),
+    recorderUpdateOverlayRegion: (region) => ipcRenderer.send('recorder:update-overlay-region', region),
+    recorderStopUi: () => ipcRenderer.invoke('recorder:stop-ui'),
+    recorderMinimizeMain: () => ipcRenderer.invoke('recorder:window-minimize').catch(() => {}),
+    recorderRestoreMain: () => ipcRenderer.invoke('recorder:window-restore').catch(() => {}),
 
     setDownloaderBusy: (busy) => ipcRenderer.invoke('downloader:set-busy', !!busy).catch(() => {}),
     setTaskbarProgress: (progress, mode = 'normal') => ipcRenderer.invoke('downloader:set-progress', progress, mode).catch(() => {}),

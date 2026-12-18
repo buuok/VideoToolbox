@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline';">
+  <title>VideoToolbox-Toolbar</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+    .bar {
+      width: 100%; height: 48px; margin-top: 5px;
+      background: rgba(15, 23, 42, 0.94); border: 1px solid rgba(99, 102, 241, 0.55);
+      border-radius: 999px; padding: 0 12px; display: flex; align-items: center; gap: 8px;
+      color: #f8fafc; box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+      -webkit-app-region: drag;
+    }
+    .rec-dot { width: 10px; height: 10px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 10px #ef4444; flex-shrink: 0; animation: blink 1.1s infinite; }
+    .rec-dot.paused { background: #f59e0b; box-shadow: none; animation: none; }
+    @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .timer { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; min-width: 56px; letter-spacing: 0.4px; }
+    .btn {
+      -webkit-app-region: no-drag;
+      border: 1px solid rgba(148, 163, 184, 0.3); background: rgba(30, 41, 59, 0.92); color: #e2e8f0;
+      border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    }
+    .btn:hover { background: rgba(51, 65, 85, 0.98); color: #fff; }
+    .btn.active { background: #2563eb; border-color: #60a5fa; color: #fff; }
+    .btn.draw-on { background: #d97706; border-color: #fbbf24; color: #fff; }
+    .btn.stop { background: #dc2626; border-color: #f87171; color: #fff; margin-left: auto; }
+    .btn.stop:hover { background: #ef4444; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <span id="dot" class="rec-dot"></span>
+    <span id="timer" class="timer">00:00</span>
+    <button id="btn-pause" class="btn">暂停</button>
+    <button id="btn-zoom" class="btn" title="按 F5 实时围绕鼠标放大/还原">F5 放大</button>
+    <button id="btn-draw" class="btn" title="按 F6 屏幕实时画笔批注">F6 画笔</button>
+    <button id="btn-stop" class="btn stop">■ 停止并快编</button>
+  </div>
+  <script src="./recorder-toolbar.js"></script>
+</body>
+</html>

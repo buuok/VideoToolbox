@@ -1,7 +1,7 @@
 ﻿param(
     [Parameter(Mandatory = $true)][string]$ExePath,
     [Parameter(Mandatory = $true)][string]$IcoPath,
-    [string]$Version = "3.1.5.0",
+    [string]$Version = "3.2.0.0",
     [string]$MetaBase64 = ""
 )
 

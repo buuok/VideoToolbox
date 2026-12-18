@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline';">
+  <title>VideoToolbox-Overlay</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+    canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+    #draw-banner {
+      position: fixed; top: 14px; left: 50%; transform: translateX(-50%); display: none;
+      background: rgba(15, 23, 42, 0.92); color: #f8fafc; border: 1px solid rgba(250, 204, 21, 0.7);
+      border-radius: 10px; padding: 6px 14px; font-size: 12px; gap: 10px; align-items: center;
+      box-shadow: 0 10px 24px rgba(0,0,0,0.45);
+    }
+    .swatch { width: 16px; height: 16px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.4); cursor: pointer; }
+    .swatch.active { border-color: #fff; transform: scale(1.18); }
+    .tbtn {
+      background: rgba(51, 65, 85, 0.9); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.35);
+      border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer;
+    }
+    .tbtn.active { background: #2563eb; border-color: #60a5fa; color: #fff; }
+  </style>
+</head>
+<body>
+  <canvas id="layer"></canvas>
+  <div id="draw-banner">
+    <span style="color:#fde047;font-weight:600;">✏ 画笔标注模式（按 F6/Esc 返回操作桌面）</span>
+    <button class="tbtn active" data-tool="pen">画笔</button>
+    <button class="tbtn" data-tool="arrow">箭头</button>
+    <button class="tbtn" data-tool="rect">方框</button>
+    <button class="tbtn" data-tool="highlight">荧光笔</button>
+    <span class="swatch active" data-color="#ef4444" style="background:#ef4444;"></span>
+    <span class="swatch" data-color="#facc15" style="background:#facc15;"></span>
+    <span class="swatch" data-color="#22c55e" style="background:#22c55e;"></span>
+    <span class="swatch" data-color="#38bdf8" style="background:#38bdf8;"></span>
+    <span class="swatch" data-color="#ffffff" style="background:#ffffff;"></span>
+    <button class="tbtn" id="btn-undo">撤销</button>
+    <button class="tbtn" id="btn-clear">清屏</button>
+    <button class="tbtn" id="btn-exit">退出画笔</button>
+  </div>
+  <script src="./recorder-overlay.js"></script>
+</body>
+</html>
