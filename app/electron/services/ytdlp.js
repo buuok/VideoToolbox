@@ -1220,8 +1220,8 @@ function buildFormatSelector({ audioOnly = false, isYt = false, audioLang = 'def
     if (lang === 'original') {
         if (!isYt) return audioOnly ? 'bestaudio/best' : 'bv*+ba/b';
         return audioOnly
-            ? 'ba[format_note*=original]/ba[language_preference>=1]/ba[format_note!*?=dubbed]/bestaudio/best'
-            : 'bv*+ba[format_note*=original]/bv*+ba[language_preference>=1]/bv*+ba[format_note!*?=dubbed]/bv*+ba/b';
+            ? 'ba[format_note*=original]/ba[language_preference>=1]/ba[format_note!*=?dubbed]/bestaudio/best'
+            : 'bv*+ba[format_note*=original]/bv*+ba[language_preference>=1]/bv*+ba[format_note!*=?dubbed]/bv*+ba/b';
     }
     if (/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$/.test(lang)) {
         const base = lang.split('-')[0].toLowerCase();
@@ -1446,6 +1446,24 @@ async function analyzeVideo(url, options = {}) {
 
 // 画质选择：用排序（-S res:N）代替硬过滤（height<=N）。
 // res 取画面短边，竖屏 720×1280 也算 720p；没有正好的画质时自动退到最接近的可用画质，不再报“Requested format is not available”。
+// 强制手机/微信兼容：分辨率排第一，再用格式筛选限定 H.264 视频 + AAC 音频（避免排序先看编码时误选 360p 老式合流格式 18）。
+function strictH264Selector(selector) {
+    const parts = String(selector || 'bv*+ba/b').split('/').filter(Boolean);
+    const strict = [];
+    for (const part of parts) {
+        if (part.startsWith('bv*+')) {
+            const audio = part.slice(4);
+            const strictAudio = /^ba(?:\[|$)/.test(audio) ? audio.replace(/^ba/, 'ba[acodec^=mp4a]') : audio;
+            strict.push(`bv*[vcodec^=avc]+${strictAudio}`);
+        } else if (part === 'b') {
+            strict.push('b[vcodec^=avc][acodec^=mp4a]');
+        } else if (/^ba(?:\[|$)/.test(part)) {
+            strict.push(part.replace(/^ba/, 'ba[acodec^=mp4a]'));
+        }
+    }
+    return [...new Set([...strict, ...parts])].join('/');
+}
+
 function videoFormatArgs(quality, codecPref = 'h264', formatSelector = 'bv*+ba/b') {
     const h = quality && quality !== 'best' ? (parseInt(String(quality).replace('p', ''), 10) || 1080) : 0;
     const bestCodec = codecPref === 'best_codec';
@@ -1453,9 +1471,10 @@ function videoFormatArgs(quality, codecPref = 'h264', formatSelector = 'bv*+ba/b
     const sortExpr = bestCodec
         ? (h ? `res:${h}` : 'res')
         : strictH264
-            ? (h ? `vcodec:h264,acodec:aac,res:${h}` : 'vcodec:h264,acodec:aac,res')
+            ? (h ? `res:${h},vcodec:h264,acodec:aac` : 'res,vcodec:h264,acodec:aac')
             : (h ? `res:${h},vcodec:h264` : 'res,vcodec:h264');
-    return ['-f', formatSelector || 'bv*+ba/b', '-S', sortExpr];
+    const selector = strictH264 ? strictH264Selector(formatSelector || 'bv*+ba/b') : (formatSelector || 'bv*+ba/b');
+    return ['-f', selector, '-S', sortExpr];
 }
 
 function namingOutputArgs(outputDir, naming = 'title_id', { autoUploaderDir = false, sectionTag = '', customTitle = '' } = {}) {

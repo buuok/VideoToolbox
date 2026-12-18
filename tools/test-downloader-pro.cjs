@@ -375,6 +375,8 @@ const argOf = (a, k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : und
     assert(tracks[0].label.includes('原声'));
     assert(tracks.some(t => t.lang === 'zh-Hans' && t.dubbed));
     assert(ytdlp.buildFormatSelector({ isYt: true, audioLang: 'original' }).includes('format_note*=original'));
+    assert(!/!\*\?=/.test(ytdlp.buildFormatSelector({ isYt: true, audioLang: 'original' })), '否定匹配必须写成 !*=? 而非 !*?=');
+    assert(!/!\*\?=/.test(ytdlp.buildFormatSelector({ isYt: true, audioLang: 'original', audioOnly: true })));
     assert.strictEqual(ytdlp.buildFormatSelector({ isYt: false, audioLang: 'original' }), 'bv*+ba/b');
     assert.strictEqual(ytdlp.buildFormatSelector({ isYt: true, audioLang: 'pt' }), 'bv*+ba[language^=pt]/bv*+ba/b');
     assert.strictEqual(ytdlp.buildFormatSelector({ isYt: true, audioFormatId: '140-pt' }), 'bv*+140-pt/bv*+ba/b');
@@ -528,7 +530,8 @@ const argOf = (a, k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : und
     assert(argOf(v28Args, '-o').includes('(00_01_20-00_03_00)'), '片段截取文件名必须含时间段防多段互相覆盖');
     assert(argOf(v28Args, '-o').includes('01 - Main Chapter'), '章节自定义标题应写入文件名');
     assert.strictEqual(argOf(v28Args, '--postprocessor-args'), 'Merger+ffmpeg:-movflags +faststart');
-    assert(argOf(v28Args, '-S').startsWith('vcodec:h264,acodec:aac,res:1080'));
+    assert(argOf(v28Args, '-S').startsWith('res:1080,vcodec:h264,acodec:aac'), '兼容模式须分辨率优先，防误选 360p 合流格式');
+    assert(argOf(v28Args, '-f').startsWith('bv*[vcodec^=avc]+ba[acodec^=mp4a]'), '兼容模式须限定 H.264 视频 + AAC 音频');
     assert(v28Args.includes('--force-ipv4'));
     assert.strictEqual(argOf(v28Args, '--referer'), 'https://example.org/course');
 
