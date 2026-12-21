@@ -83,31 +83,88 @@
     return String(str || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
-  function isPrivateIpv4Octets(a, b) {
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254)
-      || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
-      || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  function isPrivateIpv4Octets(a, b, c = 0) {
+    return a === 0 || a === 10 || a === 127
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 0 && (c === 0 || c === 2))
+      || (a === 192 && b === 168)
+      || (a === 198 && (b === 18 || b === 19))
+      || (a === 198 && b === 51 && c === 100)
+      || (a === 203 && b === 0 && c === 113)
+      || a >= 224;
+  }
+
+  function parseIpv6WordsBrowser(ip) {
+    let s = String(ip || '').toLowerCase();
+    const z = s.indexOf('%');
+    if (z >= 0) s = s.slice(0, z);
+    const v4Tail = s.match(/^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (v4Tail) {
+      const octs = v4Tail.slice(2).map(Number);
+      if (octs.some(o => o > 255)) return null;
+      s = `${v4Tail[1]}${((octs[0] << 8) | octs[1]).toString(16)}:${((octs[2] << 8) | octs[3]).toString(16)}`;
+    }
+    const halves = s.split('::');
+    if (halves.length > 2) return null;
+    const left = halves[0] ? halves[0].split(':') : [];
+    const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+    const missing = 8 - (left.length + right.length);
+    if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return null;
+    const full = [...left, ...Array(Math.max(0, missing)).fill('0'), ...right];
+    if (full.length !== 8) return null;
+    const words = [];
+    for (const part of full) {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+      words.push(parseInt(part, 16));
+    }
+    return words;
+  }
+
+  function isPrivateHostBrowser(rawHostname) {
+    const h = String(rawHostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+    if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.includes('%')) return true;
+    const m4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (m4) {
+      const [a, b, c, d] = m4.slice(1).map(Number);
+      if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+      return isPrivateIpv4Octets(a, b, c);
+    }
+    if (h.includes(':')) {
+      const w = parseIpv6WordsBrowser(h);
+      if (!w) return true;
+      const isZero = (n) => w.slice(0, n).every(x => x === 0);
+      const isPrivPair = (hi, lo) => isPrivateIpv4Octets((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff);
+      if (isZero(7) && (w[7] === 0 || w[7] === 1)) return true;
+      if ((w[0] & 0xfe00) === 0xfc00 || (w[0] & 0xffc0) === 0xfe80 || (w[0] & 0xffc0) === 0xfec0 || (w[0] & 0xff00) === 0xff00) return true;
+      if ((w[0] === 0x0100 && w.slice(1, 4).every(x => x === 0)) || (w[0] === 0x2001 && w[1] === 0x0db8)) return true;
+      if (isZero(6) || (isZero(5) && w[5] === 0xffff) || (isZero(4) && w[4] === 0xffff && w[5] === 0)) return isPrivPair(w[6], w[7]);
+      if (w[0] === 0x0064 && w[1] === 0xff9b && (w[2] === 0 || w[2] === 1)) return isPrivPair(w[6], w[7]);
+      if (w[0] === 0x2002) return isPrivPair(w[1], w[2]);
+      if (w[0] === 0x2001 && w[1] === 0x0000) return isPrivPair(w[6] ^ 0xffff, w[7] ^ 0xffff);
+    }
+    return false;
   }
 
   function sanitizeThumbUrl(raw) {
     try {
       const u = new URL(String(raw || '').trim());
       if (u.protocol !== 'https:' || u.username || u.password) return '';
-      const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-      if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return '';
-      if (h === '::' || h === '::1' || /^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)) return '';
-      const v4m = h.match(/^::ffff:(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-      if (v4m && isPrivateIpv4Octets(Number(v4m[1]), Number(v4m[2]))) return '';
-      const v4mh = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-      if (v4mh) {
-        const hi = parseInt(v4mh[1], 16);
-        if (isPrivateIpv4Octets((hi >> 8) & 0xff, hi & 0xff)) return '';
-      }
-      const m4 = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-      if (m4 && isPrivateIpv4Octets(Number(m4[1]), Number(m4[2]))) return '';
+      if (isPrivateHostBrowser(u.hostname)) return '';
       return u.href;
     } catch {
       return '';
+    }
+  }
+
+  function isSafePublicHttpUrl(raw) {
+    try {
+      const u = new URL(String(raw || '').trim());
+      if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return false;
+      return !isPrivateHostBrowser(u.hostname);
+    } catch {
+      return false;
     }
   }
 
@@ -255,7 +312,7 @@
     }
     const cleaned = [...protoMatches, ...bareMatches]
       .map(u => cleanSingleUrl(u.replace(/[),.;:!?\]}]+$/, '').trim()))
-      .filter(u => /^https?:\/\/[^/]+/i.test(u));
+      .filter(u => isSafePublicHttpUrl(u));
     return [...new Set(cleaned)];
   }
 
@@ -307,7 +364,13 @@
   function loadPrefs() {
     try {
       const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
-      Object.assign(state.prefs, saved);
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        for (const key of Object.keys(state.prefs)) {
+          if (Object.hasOwn(saved, key) && typeof saved[key] === typeof state.prefs[key]) {
+            state.prefs[key] = saved[key];
+          }
+        }
+      }
       // 升级到 v2.9 时为旧配置一次性开启默认满血 16 线程加速（之后用户可自由关闭并记住）
       if (!saved.v29SpeedMigrated) {
         state.prefs.useAria2 = true;
@@ -697,6 +760,7 @@
       if (typeof item.percent === 'number' && item.percent > 0) parts.push(`${item.percent.toFixed(1)}%`);
       if (item.speed) parts.push(item.speed);
       if (item.connections >= 4) parts.push(`${item.connections}线程`);
+      else if (item.platform === 'youtube' && item.speed) parts.push('高速直连');
       if (item.downloaded && item.total) parts.push(`${item.downloaded} / ${item.total}`);
       else if (item.total) parts.push(item.total);
       if (item.eta) parts.push(`剩余 ${item.eta}`);
@@ -723,15 +787,19 @@
       `;
     }
     if (item.status === 'error' || item.status === 'stopped') {
+      const canPreview = !!item.url && !item.subtitleOnly;
       return `
+        ${canPreview ? `<button class="vkd-btn vkd-btn-secondary vkd-btn-sm" data-action="stream-play" data-id="${safeId}" title="在内置「在线播放」中直接播放预览">▶ 播放</button>` : ''}
         <button class="vkd-btn vkd-btn-primary vkd-btn-sm" data-action="retry" data-id="${safeId}">🔄 重试</button>
         <button class="vkd-icon-btn" data-action="copy-url" data-id="${safeId}" title="复制原视频链接">🔗</button>
         <button class="vkd-icon-btn" data-action="remove" data-id="${safeId}" title="移除">✕</button>
       `;
     }
     const pendingIdx = state.queue.indexOf(item);
+    const canPreview = !!item.url && !item.subtitleOnly;
     return `
       ${pendingIdx > 0 ? `<button class="vkd-icon-btn" data-action="move-top" data-id="${safeId}" title="置顶优先下载（插队到最前）">⏫</button>` : ''}
+      ${canPreview ? `<button class="vkd-btn vkd-btn-secondary vkd-btn-sm" data-action="stream-play" data-id="${safeId}" title="无需先下载，直接在内置「在线播放」中观看">▶ 试播</button>` : ''}
       <button class="vkd-btn vkd-btn-primary vkd-btn-sm" data-action="start" data-id="${safeId}">▶ 开始</button>
       <button class="vkd-icon-btn" data-action="copy-url" data-id="${safeId}" title="复制原视频链接">🔗</button>
       <button class="vkd-icon-btn" data-action="remove" data-id="${safeId}" title="移除">✕</button>
@@ -749,7 +817,7 @@
     }
     empty.style.display = 'none';
     list.innerHTML = state.queue.map(item => {
-      const pm = PLATFORM_META[item.platform] || PLATFORM_META.other;
+      const pm = Object.hasOwn(PLATFORM_META, item.platform) ? PLATFORM_META[item.platform] : PLATFORM_META.other;
       const dur = formatDuration(item.duration);
       const cls = item.status === 'downloading' || item.status === 'merging' ? 'is-downloading'
         : item.status === 'done' ? 'is-done'
@@ -761,7 +829,7 @@
       const pct = item.status === 'done' ? 100 : Math.max(0, Math.min(100, Number(item.percent) || 0));
       const safeThumb = sanitizeThumbUrl(item.thumbnail);
       const thumbHtml = safeThumb
-        ? `<img src="${escapeHtml(safeThumb)}" alt="" loading="lazy">`
+        ? `<img src="${escapeHtml(safeThumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
         : `<span class="vkd-thumb-fallback">${pm.icon}</span>`;
 
       return `
@@ -830,7 +898,7 @@
     const q = ($('dl-history-search')?.value || '').trim().toLowerCase();
     const filtered = q
       ? state.history.filter(item => {
-          const pm = PLATFORM_META[item.platform] || PLATFORM_META.other;
+          const pm = Object.hasOwn(PLATFORM_META, item.platform) ? PLATFORM_META[item.platform] : PLATFORM_META.other;
           const hay = `${item.title || ''} ${item.uploader || ''} ${pm.label} ${item.platform || ''} ${item.filepath || ''}`.toLowerCase();
           return hay.includes(q);
         })
@@ -849,7 +917,7 @@
     }
     empty.style.display = 'none';
     list.innerHTML = filtered.map(item => {
-      const pm = PLATFORM_META[item.platform] || PLATFORM_META.other;
+      const pm = Object.hasOwn(PLATFORM_META, item.platform) ? PLATFORM_META[item.platform] : PLATFORM_META.other;
       const dur = formatDuration(item.duration);
       const time = new Date(item.completedAt || item.createdAt || Date.now()).toLocaleString('zh-CN', { hour12: false });
       const sizeStr = item.filesize ? formatBytes(item.filesize) : '';
@@ -857,7 +925,7 @@
       const safeThumb = sanitizeThumbUrl(item.thumbnail);
       const safeId = escapeHtml(item.id);
       const thumbHtml = safeThumb
-        ? `<img src="${escapeHtml(safeThumb)}" alt="" loading="lazy">`
+        ? `<img src="${escapeHtml(safeThumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
         : `<span class="vkd-thumb-fallback">${pm.icon}</span>`;
       return `
         <div class="vkd-card ${isMissing ? '' : 'is-done'}" data-history-id="${safeId}" style="${isMissing ? 'opacity:0.74;' : ''}">
@@ -1712,6 +1780,14 @@
         }
         switchMainPanel('compress');
         enqueueCompressFiles([item.filepath], { autoStart: false });
+      } else if (action === 'stream-play' && item.url) {
+        window._vkdPlayer?.playUrl?.(item.url, {
+          title: item.title,
+          uploader: item.uploader,
+          duration: item.duration,
+          thumbnail: item.thumbnail,
+          platform: item.platform,
+        });
       } else if (action === 'play' && item.filepath) {
         window.electronAPI?.openPath?.(item.filepath);
       } else if (action === 'reveal') {
@@ -1797,7 +1873,7 @@
         window._vkdCloseChaptersModal?.();
         return;
       }
-      // 全局任意非输入区按 Ctrl+V / Cmd+V：如果剪贴板里是视频链接，直接切回下载页解析
+      // 全局任意非输入区按 Ctrl+V / Cmd+V：如果剪贴板里是视频链接，在播放页直接开播，其余页切回下载页解析
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && !e.altKey) {
         const tag = (document.activeElement?.tagName || '').toUpperCase();
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
@@ -1806,6 +1882,10 @@
         if (!urls.length) return;
         e.preventDefault();
         closeDrawer();
+        if (state.panel === 'player' && window._vkdPlayer?.addUrls) {
+          window._vkdPlayer.addUrls(urls, { playFirst: true });
+          return;
+        }
         switchMainPanel('download');
         const box = $('dl-url-input');
         box.value = urls.join('\n');
@@ -1903,12 +1983,14 @@
   };
 
   function switchMainPanel(panel) {
-    state.panel = (panel === 'compress' || panel === 'tools' || panel === 'recorder') ? panel : 'download';
+    state.panel = (panel === 'player' || panel === 'compress' || panel === 'tools' || panel === 'recorder') ? panel : 'download';
     $('panel-download').style.display = state.panel === 'download' ? '' : 'none';
+    if ($('panel-player')) $('panel-player').style.display = state.panel === 'player' ? '' : 'none';
     $('panel-compress').style.display = state.panel === 'compress' ? '' : 'none';
     if ($('panel-recorder')) $('panel-recorder').style.display = state.panel === 'recorder' ? '' : 'none';
     if ($('panel-tools')) $('panel-tools').style.display = state.panel === 'tools' ? '' : 'none';
     $('nav-download').classList.toggle('active', state.panel === 'download');
+    if ($('nav-player')) $('nav-player').classList.toggle('active', state.panel === 'player');
     $('nav-compress').classList.toggle('active', state.panel === 'compress');
     if ($('nav-recorder')) $('nav-recorder').classList.toggle('active', state.panel === 'recorder');
     if ($('nav-tools')) $('nav-tools').classList.toggle('active', state.panel === 'tools');
@@ -1938,12 +2020,28 @@
     }
   }
 
+  let _cmpRenderScheduled = false;
+  function scheduleRenderCompressQueue() {
+    if (_cmpRenderScheduled) return;
+    _cmpRenderScheduled = true;
+    requestAnimationFrame(() => {
+      _cmpRenderScheduled = false;
+      renderCompressQueue();
+    });
+  }
+
   async function enqueueCompressFiles(filePaths, { autoStart = false, silent = false } = {}) {
-    const valid = (filePaths || []).filter(p => typeof p === 'string' && p.trim() && window.electronAPI?.fsExists?.(p));
-    if (!valid.length) {
+    const allValid = (filePaths || []).filter(p => typeof p === 'string' && p.trim() && window.electronAPI?.fsExists?.(p));
+    if (!allValid.length) {
       if (!silent) toast('没有检测到有效的本地视频文件', 'warning');
       return;
     }
+    const MAX_BATCH_COMPRESS = 200;
+    const valid = allValid.slice(0, MAX_BATCH_COMPRESS);
+    if (allValid.length > MAX_BATCH_COMPRESS && !silent) {
+      toast(`单次最多导入 ${MAX_BATCH_COMPRESS} 个视频（已自动截取前 ${MAX_BATCH_COMPRESS} 个）`, 'warning');
+    }
+    const probeTasks = [];
     let added = 0;
     for (const fp of valid) {
       const name = fp.split(/[\\/]/).pop() || fp;
@@ -1976,20 +2074,30 @@
         warning: '',
       };
       state.compressQueue.unshift(item);
+      probeTasks.push(item);
       added++;
-      // 后台探测分辨率、时长与原体积
-      api('video/compress-probe', { filepath: fp }).then(meta => {
-        item.width = meta.width || 0;
-        item.height = meta.height || 0;
-        item.duration = meta.duration || 0;
-        item.videoCodec = meta.videoCodec || '';
-        item.inputSize = meta.filesize || 0;
-        renderCompressQueue();
-      }).catch(() => {});
     }
     renderCompressQueue();
     if (!silent && added > 0) toast(`已添加 ${added} 个视频到压缩队列`, 'success');
     if (autoStart) pumpCompressQueue();
+
+    // 4 路受控并发探测分辨率与体积，避免拖入大文件夹触发 ffprobe 进程风暴与 DOM 反复重绘
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(4, probeTasks.length) }, async () => {
+      while (cursor < probeTasks.length) {
+        const cur = probeTasks[cursor++];
+        try {
+          const meta = await api('video/compress-probe', { filepath: cur.filepath });
+          cur.width = meta.width || 0;
+          cur.height = meta.height || 0;
+          cur.duration = meta.duration || 0;
+          cur.videoCodec = meta.videoCodec || '';
+          cur.inputSize = meta.filesize || 0;
+          scheduleRenderCompressQueue();
+        } catch { }
+      }
+    });
+    Promise.all(workers).catch(() => {});
   }
 
   function updateCompressBadges() {
@@ -2386,14 +2494,27 @@
           }
           const unique = [...new Set(allUrls)];
           if (unique.length) {
+            const allTrustedSites = unique.every(u => detectPlatform(u) !== 'other');
+            if (state.panel === 'player' && window._vkdPlayer?.addUrls) {
+              window._vkdPlayer.addUrls(unique, { playFirst: allTrustedSites });
+              if (!allTrustedSites) toast('已加入播放列表（含第三方域名链接，请确认后点击播放）', 'info');
+              return;
+            }
             switchMainPanel('download');
             const input = $('dl-url-input');
             input.value = unique.join('\n');
             autoResizeInput();
-            handleAnalyzeOrInstant(false);
+            if (allTrustedSites) handleAnalyzeOrInstant(false);
+            else toast('已导入清单链接（含非主流站点链接，请确认后点击解析）', 'info');
           } else {
             toast('文本文件里没有检测到有效的 http/https 视频链接', 'warning');
           }
+          return;
+        }
+
+        // 1.5) 当前处于「在线播放」页：拖入本地视频直接加载到内置播放器播放
+        if (state.panel === 'player' && videos.length && window._vkdPlayer?.playLocalFiles) {
+          window._vkdPlayer.playLocalFiles(videos);
           return;
         }
 
@@ -2422,11 +2543,18 @@
       const rawText = e.dataTransfer?.getData('text/uri-list') || e.dataTransfer?.getData('text/plain') || '';
       const urls = extractUrls(rawText);
       if (urls.length) {
+        const allTrustedSites = urls.every(u => detectPlatform(u) !== 'other');
+        if (state.panel === 'player' && window._vkdPlayer?.addUrls) {
+          window._vkdPlayer.addUrls(urls, { playFirst: allTrustedSites });
+          if (!allTrustedSites) toast('已填入链接（含第三方域名，请确认后点击播放）', 'info');
+          return;
+        }
         switchMainPanel('download');
         const input = $('dl-url-input');
         input.value = urls.join('\n');
         autoResizeInput();
-        handleAnalyzeOrInstant(false);
+        if (allTrustedSites) handleAnalyzeOrInstant(false);
+        else toast('已填入拖入的链接，请确认无误后点击解析', 'info');
       }
     });
 
@@ -2646,6 +2774,8 @@
     formatDuration,
     formatBytes,
     escapeHtml,
+    sanitizeThumbUrl,
+    isSafePublicHttpUrl,
     extractUrls,
     hasActiveUrlInQueue,
     createTaskFromEntry,

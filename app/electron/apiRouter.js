@@ -20,7 +20,7 @@ function sanitizeErrorMessage(raw) {
 async function routeApiCall(endpoint, data = {}) {
     switch (endpoint) {
         case 'health':
-            return { status: 'ok', app: 'VideoToolbox', version: '3.2.2' };
+            return { status: 'ok', app: 'VideoToolbox', version: '3.3.0' };
 
         case 'open-folder':
             return await settingsService.openFolder(data.path);
@@ -319,8 +319,9 @@ async function routeApiCall(endpoint, data = {}) {
             let items = loaded.items || [];
             if (action === 'list') return { items };
             if (action === 'add') {
-                const url = String(data.url || '').trim();
-                if (!/^https?:\/\//i.test(url)) throw new Error('请输入有效的频道或播放列表链接');
+                const rawUrl = String(data.url || '').trim();
+                if (!/^https?:\/\//i.test(rawUrl)) throw new Error('请输入有效的频道或播放列表链接');
+                const url = ytdlpService.assertSafeExternalHttpUrl(rawUrl);
                 const existing = items.find(i => i.url === url);
                 if (existing) {
                     if (data.title && String(data.title).trim()) existing.title = String(data.title).trim().slice(0, 120);
@@ -567,6 +568,15 @@ async function routeApiCall(endpoint, data = {}) {
         case 'video/editor-probe':
             return await require('./services/quickVideoEditor').probeEditorVideo(data?.input_path || data?.inputPath || '');
 
+        case 'video/editor-filmstrip':
+            return await require('./services/quickVideoEditor').extractFilmstrip(data?.input_path || data?.inputPath || '', data || {});
+
+        case 'video/editor-waveform':
+            return await require('./services/quickVideoEditor').extractAudioWaveform(data?.input_path || data?.inputPath || '', data || {});
+
+        case 'video/editor-snapshot':
+            return require('./services/quickVideoEditor').saveSnapshotPng(data || {});
+
         case 'video/editor-cancel':
             return require('./services/quickVideoEditor').cancelEditorJob(data?.job_id || data?.jobId || '');
 
@@ -580,6 +590,41 @@ async function routeApiCall(endpoint, data = {}) {
                     } catch { }
                 }
             });
+        }
+
+        // ==================== 在线流媒体播放器（YouTube / FB / IG 直播） ====================
+        case 'video/player-resolve': {
+            if (!data.url) throw new Error('缺少视频链接');
+            return await require('./services/streamPlayer').resolvePlayerSession(String(data.url), {
+                quality: data.quality || 'auto',
+                audioFormatId: data.audio_format_id || '',
+                audioLang: data.audio_lang || 'original',
+                singleOnly: !!data.single_only,
+                forceRefresh: !!data.force_refresh,
+                forceIpv4: !!data.force_ipv4,
+                referer: data.referer || '',
+                maxEntries: data.max_entries !== undefined ? data.max_entries : 50,
+            });
+        }
+
+        case 'video/player-switch': {
+            return await require('./services/streamPlayer').switchSessionVariant(String(data.token || ''), {
+                url: data.url || '',
+                quality: data.quality || 'auto',
+                audioFormatId: data.audio_format_id !== undefined ? String(data.audio_format_id) : '',
+                audioLang: data.audio_lang || 'original',
+            });
+        }
+
+        case 'video/player-subtitle': {
+            return await require('./services/streamPlayer').resolveSessionSubtitle(
+                String(data.token || ''),
+                String(data.sub_id || data.subId || '')
+            );
+        }
+
+        case 'video/player-close': {
+            return require('./services/streamPlayer').closeSession(String(data.token || ''));
         }
 
         default:

@@ -9,10 +9,11 @@
 const https = require('https');
 const http = require('http');
 const tls = require('tls');
+const fs = require('fs');
 const { getEdition } = require('./edition');
 
 const DEFAULT_REPO = 'buuok/VideoToolbox';
-const DEFAULT_VERSION = '3.2.2';
+const DEFAULT_VERSION = '3.3.0';
 
 function normalizeRepo(raw) {
     const val = String(raw || DEFAULT_REPO).trim();
@@ -249,6 +250,187 @@ async function fetchOfficialHttpsText(startUrl, { allowedHosts = ['github.com', 
     throw new Error('拉取校验文件重定向次数过多');
 }
 
+/** 受限官方 HTTPS 二进制流式下载（强制 HTTPS、域名白名单、体积上限与 TLS 证书校验，先落临时文件供调用方做 SHA-256 校验） */
+async function downloadOfficialHttpsBinary(startUrl, destFilePath, {
+    allowedHosts = ['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'],
+    proxy = '',
+    timeoutMs = 120000,
+    maxBytes = 64 * 1024 * 1024,
+    maxRedirects = 5,
+} = {}) {
+    const isAllowed = (raw) => {
+        try {
+            const u = new URL(raw);
+            if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443')) return false;
+            const h = u.hostname.toLowerCase();
+            return allowedHosts.some(d => h === d || h.endsWith('.' + d));
+        } catch { return false; }
+    };
+
+    const requestBinaryOnce = async (targetUrl) => {
+        let bridge = null;
+        let httpProxy = '';
+        let proxyAuthHeader = '';
+        if (proxy) {
+            if (/^https?:\/\//i.test(proxy)) {
+                httpProxy = proxy;
+            } else if (/^socks5h?:\/\//i.test(proxy)) {
+                bridge = await require('./socksHttpBridge').createSocksHttpBridge(proxy, { requireAuth: true });
+                httpProxy = bridge.httpProxyUrl;
+                proxyAuthHeader = bridge.proxyAuthHeader || '';
+            }
+        }
+        try {
+            const target = new URL(targetUrl);
+            const reqHeaders = {
+                'User-Agent': 'VideoToolbox-Updater/3.3',
+                'Accept': 'application/octet-stream,*/*',
+            };
+            const pipeToFileOrRedirect = (req, res, resolve, reject, wallTimer) => {
+                const status = res.statusCode || 0;
+                if (status >= 300 && status < 400 && res.headers?.location) {
+                    res.resume();
+                    clearTimeout(wallTimer);
+                    resolve({ status, location: res.headers.location });
+                    return;
+                }
+                if (status !== 200) {
+                    res.resume();
+                    clearTimeout(wallTimer);
+                    reject(new Error(`下载官方引擎二进制失败 (HTTP ${status})`));
+                    return;
+                }
+                const out = fs.createWriteStream(destFilePath, { flags: 'w', mode: 0o600 });
+                let total = 0;
+                let failed = false;
+                const fail = (err) => {
+                    if (failed) return;
+                    failed = true;
+                    clearTimeout(wallTimer);
+                    try { req.destroy(); } catch { }
+                    try { out.destroy(); } catch { }
+                    try { if (fs.existsSync(destFilePath)) fs.unlinkSync(destFilePath); } catch { }
+                    reject(err);
+                };
+                res.on('data', chunk => {
+                    if (failed) return;
+                    total += chunk.length;
+                    if (total > maxBytes) {
+                        fail(new Error('下载体积超过安全上限'));
+                        return;
+                    }
+                    if (!out.write(chunk)) res.pause();
+                });
+                out.on('drain', () => { try { res.resume(); } catch { } });
+                out.on('error', fail);
+                res.on('error', fail);
+                res.on('end', () => {
+                    if (failed) return;
+                    out.end(() => {
+                        clearTimeout(wallTimer);
+                        resolve({ status: 200, bytes: total });
+                    });
+                });
+            };
+
+            if (!httpProxy) {
+                return await new Promise((resolve, reject) => {
+                    let settled = false;
+                    const done = (fn, v) => { if (!settled) { settled = true; clearTimeout(wallTimer); fn(v); } };
+                    const req = https.request(target, {
+                        method: 'GET',
+                        headers: reqHeaders,
+                        timeout: timeoutMs,
+                        servername: target.hostname,
+                        rejectUnauthorized: true,
+                        lookup: require('./instagramEmbed').safeDnsLookup,
+                    }, res => pipeToFileOrRedirect(req, res, v => done(resolve, v), e => done(reject, e), wallTimer));
+                    const wallTimer = setTimeout(() => req.destroy(new Error('下载官方二进制总耗时超时')), timeoutMs + 5000);
+                    wallTimer.unref?.();
+                    req.on('timeout', () => req.destroy(new Error('下载官方二进制超时')));
+                    req.on('error', e => done(reject, e));
+                    req.end();
+                });
+            }
+
+            const pUrl = new URL(httpProxy);
+            const proxyIsHttps = pUrl.protocol === 'https:';
+            const pPort = parseInt(pUrl.port, 10) || (proxyIsHttps ? 443 : 80);
+            const targetPort = parseInt(target.port, 10) || 443;
+            return await new Promise((resolve, reject) => {
+                let settled = false;
+                const done = (fn, v) => { if (!settled) { settled = true; clearTimeout(wallTimer); fn(v); } };
+                const connectHeaders = { Host: `${target.hostname}:${targetPort}` };
+                if (proxyAuthHeader) connectHeaders['Proxy-Authorization'] = proxyAuthHeader;
+                else if (pUrl.username || pUrl.password) {
+                    connectHeaders['Proxy-Authorization'] = `Basic ${Buffer.from(`${decodeURIComponent(pUrl.username)}:${decodeURIComponent(pUrl.password)}`).toString('base64')}`;
+                }
+                const proxyMod = proxyIsHttps ? https : http;
+                let activeReq = null;
+                const connectReq = proxyMod.request({
+                    host: pUrl.hostname,
+                    port: pPort,
+                    method: 'CONNECT',
+                    path: `${target.hostname}:${targetPort}`,
+                    headers: connectHeaders,
+                    timeout: timeoutMs,
+                    ...(proxyIsHttps ? { servername: pUrl.hostname, rejectUnauthorized: true } : {}),
+                });
+                const wallTimer = setTimeout(() => {
+                    try { connectReq.destroy(new Error('代理下载总耗时超时')); } catch { }
+                    try { activeReq?.destroy(new Error('代理下载总耗时超时')); } catch { }
+                }, timeoutMs + 5000);
+                wallTimer.unref?.();
+                connectReq.on('connect', (cRes, socket) => {
+                    if (cRes.statusCode !== 200) {
+                        socket.destroy();
+                        return done(reject, new Error(`代理隧道失败 (${cRes.statusCode})`));
+                    }
+                    const tlsSock = tls.connect({ socket, servername: target.hostname, rejectUnauthorized: true });
+                    tlsSock.on('error', e => done(reject, e));
+                    const req = https.request({
+                        hostname: target.hostname,
+                        port: targetPort,
+                        path: `${target.pathname || '/'}${target.search || ''}`,
+                        method: 'GET',
+                        headers: reqHeaders,
+                        createConnection: () => tlsSock,
+                        timeout: timeoutMs,
+                    }, res => pipeToFileOrRedirect(req, res, v => done(resolve, v), e => done(reject, e), wallTimer));
+                    activeReq = req;
+                    req.on('timeout', () => req.destroy(new Error('下载官方二进制超时')));
+                    req.on('error', e => done(reject, e));
+                    req.end();
+                });
+                connectReq.on('timeout', () => connectReq.destroy(new Error('代理连接超时')));
+                connectReq.on('error', e => done(reject, e));
+                connectReq.end();
+            });
+        } finally {
+            if (bridge) await bridge.close().catch(() => { });
+        }
+    };
+
+    let current = String(startUrl || '').trim();
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+        if (!isAllowed(current)) throw new Error('安全策略：拒绝访问非官方二进制下载源地址');
+        const res = await requestBinaryOnce(current);
+        if (res.status >= 300 && res.status < 400 && res.location) {
+            current = new URL(res.location, current).href;
+            continue;
+        }
+        return res;
+    }
+    throw new Error('下载官方二进制重定向次数过多');
+}
+
+async function openOfficialGithubUrl(rawUrl) {
+    const info = getAppUpdateInfo();
+    const safeUrl = assertSafeGithubReleaseUrl(rawUrl || info.releasesUrl, info.repo);
+    await require('electron').shell.openExternal(safeUrl);
+    return safeUrl;
+}
+
 async function checkGithubUpdate() {
     const info = getAppUpdateInfo();
     const proxy = await resolveOptionalProxy();
@@ -340,5 +522,7 @@ module.exports = {
     assertSafeGithubReleaseUrl,
     normalizeRepo,
     fetchOfficialHttpsText,
+    downloadOfficialHttpsBinary,
+    openOfficialGithubUrl,
     checkGithubUpdate,
 };

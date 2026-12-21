@@ -105,7 +105,16 @@ function normalizeDownloadSettings(data) {
             : (parseStrictDownloadProxy(proxyRaw) || 'none');
     const browser = String(data?.cookies_browser || '').trim().toLowerCase();
     const cfRaw = String(data?.cookies_file || '').trim();
-    const safeCf = cfRaw && !require('./mediaPaths').isUncOrDevicePath(cfRaw) ? cfRaw : '';
+    const mp = require('./mediaPaths');
+    let safeCf = '';
+    if (cfRaw && !mp.isUncOrDevicePath(cfRaw) && path.extname(cfRaw).toLowerCase() === '.txt') {
+        const resolvedCf = path.resolve(cfRaw);
+        if (!mp.isUncOrDevicePath(resolvedCf)) {
+            const underBackend = mp.isPathInsideDir(resolvedCf, getBackendDir());
+            const isSymlink = (() => { try { return fs.existsSync(resolvedCf) && fs.lstatSync(resolvedCf).isSymbolicLink(); } catch { return true; } })();
+            if (!underBackend && !isSymlink) safeCf = resolvedCf;
+        }
+    }
     return {
         proxy,
         cookies_browser: DOWNLOAD_BROWSERS.includes(browser) ? browser : '',
@@ -158,6 +167,13 @@ function normalizeSubscriptionItem(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const url = String(raw.url || '').trim();
     if (!/^https?:\/\//i.test(url)) return null;
+    try {
+        const u = new URL(url);
+        if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return null;
+        if (require('./instagramEmbed').isPrivateOrLoopbackHost(u.hostname)) return null;
+    } catch {
+        return null;
+    }
     const seen = Array.isArray(raw.seen_ids)
         ? [...new Set(raw.seen_ids.map(x => String(x || '').trim()).filter(Boolean))].slice(-600)
         : [];
@@ -190,15 +206,25 @@ function openFolder(folderPath) {
         return Promise.reject(new Error('文件夹路径无效'));
     }
     const mp = require('./mediaPaths');
-    if (mp.isUncOrDevicePath(folderPath)) {
+    let expandedPath = folderPath.trim();
+    if (expandedPath === '~') {
+        expandedPath = os.homedir();
+    } else if (expandedPath.startsWith('~/') || expandedPath.startsWith('~\\')) {
+        expandedPath = path.join(os.homedir(), expandedPath.slice(2));
+    }
+    if (mp.isUncOrDevicePath(expandedPath)) {
         return Promise.reject(new Error('安全策略：拒绝打开网络共享（UNC）或设备路径'));
     }
-    if (!fs.existsSync(folderPath)) {
-        return Promise.reject(new Error(`文件夹不存在: ${folderPath}`));
+    if (!fs.existsSync(expandedPath)) {
+        try {
+            fs.mkdirSync(expandedPath, { recursive: true });
+        } catch {
+            return Promise.reject(new Error(`文件夹不存在且创建失败: ${expandedPath}`));
+        }
     }
     let realTarget;
     try {
-        realTarget = fs.realpathSync(folderPath);
+        realTarget = fs.realpathSync(expandedPath);
         if (mp.isUncOrDevicePath(realTarget) || !fs.statSync(realTarget).isDirectory()) {
             return Promise.reject(new Error('安全策略：目标不是本地文件夹，已拒绝执行 openPath'));
         }

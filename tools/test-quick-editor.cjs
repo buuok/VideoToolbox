@@ -190,6 +190,98 @@ const { probeVideo } = require(path.join(repoRoot, 'app', 'electron', 'services'
     });
     assert(fs.existsSync(mp3Res.filepath) && mp3Res.filesize > 1024);
 
+    // 6.5) v3.3.0 商业级扩展：胶片缩略图条 + 内存流式真实音频波形 + PNG 截图 + 画面裁剪 + 聚光灯 + 1.5x 变速 + 人声变声 + BGM 配乐 + 9:16 竖屏
+    const strip = await editor.extractFilmstrip(srcMp4, { count: 8, thumbHeight: 48 });
+    assert(strip.frames.length >= 6 && strip.frames[0].dataUrl.startsWith('data:image/jpeg;base64,'), '胶片缩略图提取失败');
+    const wave = await editor.extractAudioWaveform(srcMp4, { buckets: 120 });
+    assert.equal(wave.hasAudio, true, '音频波形应识别到正弦音轨');
+    assert.equal(wave.peaks.length, 120, '音频波形采样桶数量不匹配');
+    assert(wave.peaks.some(p => p > 400), '音频波形峰值不应全为空');
+
+    const snapRes = editor.saveSnapshotPng({ pngDataUrl: annPng, inputPath: srcMp4, outputDir: outDir });
+    assert(fs.existsSync(snapRes.filepath) && snapRes.filesize > 64, '单帧 PNG 截图保存失败');
+
+    // 6.55) 剪映式剃刀分段：第一段 0~1.5s 原速 + 第二段 1.5~2.5s 剪除 + 第三段 2.5~4.5s 2x 局部快进且静音 → 预期成品时长 1.5 + 1.0 = 2.5s
+    const varClipRes = await editor.exportEditedVideo({
+      inputPath: srcMp4,
+      outputDir: outDir,
+      exportMode: 'mp4',
+      clips: [
+        { start: 0, end: 1.5, speed: 1.0, muted: false, deleted: false },
+        { start: 1.5, end: 2.5, speed: 1.0, muted: false, deleted: true },
+        { start: 2.5, end: 4.5, speed: 2.0, muted: true, deleted: false },
+      ],
+      annotationLayers: [{ pngDataUrl: annPng, start: 2.5, end: 4.5 }],
+      useGpu: false,
+    });
+    const varMeta = await probeVideo(varClipRes.filepath);
+    assert(Math.abs(varMeta.duration - 2.5) < 0.4, `分段独立倍速导出时长异常: ${varMeta.duration}`);
+
+    // 6.58) LosslessCut 同款纯剪辑无损流拷贝快速通道校验
+    const losslessRes = await editor.exportEditedVideo({
+      inputPath: srcMp4,
+      outputDir: outDir,
+      exportMode: 'mp4',
+      trimStart: 0.5,
+      trimEnd: 4.2,
+      allowLosslessCopy: true,
+    });
+    assert.equal(losslessRes.lossless, true, '纯剪辑应走无损流拷贝快速通道');
+    assert(fs.existsSync(losslessRes.filepath) && losslessRes.filesize > 1024, '无损秒导文件无效');
+
+    const bgmWav = path.join(tmpRoot, 'bgm.wav');
+    const genB = spawnSync(ffBin, [
+      '-hide_banner', '-loglevel', 'error', '-y',
+      '-f', 'lavfi', '-i', 'sine=frequency=220:sample_rate=48000:duration=2',
+      bgmWav,
+    ], { encoding: 'utf8', windowsHide: true });
+    assert.equal(genB.status, 0);
+
+    const proRes = await editor.exportEditedVideo({
+      inputPath: srcMp4,
+      outputDir: outDir,
+      exportMode: 'mp4',
+      trimStart: 0.2,
+      trimEnd: 3.2,
+      crop: { x: 0.05, y: 0.05, w: 0.8, h: 0.8 },
+      spotlights: [{ x: 0.2, y: 0.2, w: 0.5, h: 0.5, dim: 0.6, start: 0.2, end: 3.2 }],
+      playbackSpeed: 1.5,
+      voicePreset: 'gentle_female',
+      voiceOrigin: 'male',
+      audioVolume: 1.1,
+      audioFadeIn: 0.2,
+      audioFadeOut: 0.2,
+      bgmPath: bgmWav,
+      bgmVolume: 0.2,
+      outputPreset: 'vertical_9_16',
+      useGpu: false,
+    });
+    assert(fs.existsSync(proRes.filepath), '竖屏全特效导出缺失');
+    const proMeta = await probeVideo(proRes.filepath);
+    assert.equal(proMeta.width, 1080);
+    assert.equal(proMeta.height, 1920);
+    assert.equal(proMeta.hasAudio, true);
+    // 3.0s / 1.5x = 2.0s
+    assert(Math.abs(proMeta.duration - 2.0) < 0.45, `1.5x 变速时长异常: ${proMeta.duration}`);
+
+    // 6.6) 后期变声改用 Rubber Band 共振峰保持引擎：女→成熟男声纯音频导出时长必须不变
+    const vf = editor.buildVoiceChangeFilters('mature_male', 'female', 48000);
+    assert(vf.some(f => f.startsWith('rubberband=') && f.includes('formant=preserved')), '后期变声应使用 Rubber Band 共振峰保持');
+    assert.deepEqual(editor.buildVoiceChangeFilters('none', 'male'), []);
+    const voiceMp3 = await editor.exportEditedVideo({
+      inputPath: srcMp4,
+      outputDir: outDir,
+      exportMode: 'mp3',
+      trimStart: 0.5,
+      trimEnd: 4.5,
+      voicePreset: 'mature_male',
+      voiceOrigin: 'female',
+    });
+    const probeBin = ffmpegSvc.resolveCommand('ffprobe');
+    const durRes = spawnSync(probeBin, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', voiceMp3.filepath], { encoding: 'utf8', windowsHide: true });
+    const voiceDur = parseFloat(String(durRes.stdout).trim());
+    assert(Math.abs(voiceDur - 4.0) < 0.3, `变声后音频时长异常: ${voiceDur}`);
+
     // 7) screenRecorder 分片流式写入 + 中断恢复为完整 MP4
     const sampleWebm = path.join(tmpRoot, 'chunk_src.webm');
     const genW = spawnSync(ffBin, [

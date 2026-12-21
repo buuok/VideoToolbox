@@ -507,10 +507,13 @@ function resolveFfmpegLocation() {
 function youtubeRuntime(cmd) {
     // 固定目录的独立 Node 随下载器保留，不依赖启动器的 PATH 或 Electron 的旧 Node。
     if (process.platform !== 'win32' || !path.isAbsolute(cmd) || path.basename(cmd).toLowerCase() !== 'yt-dlp.exe') return [];
-    const sibling = path.join(path.dirname(cmd), 'node.exe');
-    if (fs.existsSync(sibling)) return ['--js-runtimes', 'node:' + sibling];
-    const vendorNode = path.join(getVendorBase(), 'yt-dlp', 'node.exe');
-    return fs.existsSync(vendorNode) ? ['--js-runtimes', 'node:' + vendorNode] : [];
+    const candidates = [
+        path.join(path.dirname(cmd), 'node.exe'),
+        path.join(getVendorBase(), 'yt-dlp', 'node.exe'),
+        path.join(__dirname, '..', '..', '..', 'runtime', 'yt-dlp', 'node.exe'),
+    ];
+    const found = candidates.find(p => p && fs.existsSync(p));
+    return found ? ['--js-runtimes', 'node:' + found] : [];
 }
 
 function detectPlatform(url) {
@@ -709,6 +712,47 @@ function parseProgressLine(rawLine) {
     return null;
 }
 
+/** 将「12.5MB」「900KB」等字节标签还原为字节数（无法识别返回 NaN） */
+function parseByteLabel(label) {
+    const m = String(label || '').replace(/^约\s*/, '').trim().match(/^([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?)i?B$/i);
+    if (!m) return NaN;
+    const mul = { '': 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4 }[m[2].toUpperCase()] || 1;
+    return parseFloat(m[1]) * mul;
+}
+
+function formatSpeedLabel(bps) {
+    if (!(bps > 0)) return '';
+    return bps >= 1024 ** 2 ? `${(bps / 1024 ** 2).toFixed(2)}MB/s` : `${Math.round(bps / 1024)}KB/s`;
+}
+
+function formatEtaLabel(sec) {
+    if (!(sec >= 0) || !Number.isFinite(sec)) return '';
+    const s = Math.round(sec);
+    const h = Math.floor(s / 3600);
+    const mm = Math.floor((s % 3600) / 60);
+    const ss = s % 60;
+    const p = n => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${p(mm)}:${p(ss)}` : `${p(mm)}:${p(ss)}`;
+}
+
+/**
+ * 按最近约 3 秒的实际下载量计算平滑速度：
+ * YouTube 原生下载按 10M 分块请求，yt-dlp 每换一块就重算瞬时速度，会出现 1.5MB/s ↔ 50MB/s 乱跳和 Unknown
+ */
+function createSpeedSmoother(windowMs = 3000) {
+    let samples = [];
+    return (bytes, now = Date.now()) => {
+        if (!Number.isFinite(bytes)) return null;
+        if (samples.length && bytes < samples[samples.length - 1].b) samples = []; // 切换到下一路流（如音频）时重置
+        samples.push({ t: now, b: bytes });
+        while (samples.length > 2 && now - samples[0].t > windowMs) samples.shift();
+        const first = samples[0];
+        const dt = (now - first.t) / 1000;
+        if (dt < 0.8) return null;
+        return (bytes - first.b) / dt;
+    };
+}
+
 const PROGRESS_TEMPLATE_ARGS = [
     '--newline',
     '--progress',
@@ -780,7 +824,10 @@ function cancelDownload(id) {
 function spawnYtDlp(userArgs, { onData, timeout = 600000, label = '', input, signal } = {}) {
     if (signal?.aborted) throw new Error('已停止下载');
     const { cmd: ytdlpCmd, args: prefixArgs } = resolveYtDlp();
-    const runtime = isYoutube(userArgs.at(-1)) ? youtubeRuntime(ytdlpCmd) : [];
+    const hasYtTarget = isYoutube(userArgs.at(-1))
+        || userArgs.some(a => isYoutube(a))
+        || (typeof input === 'string' && /"extractor_key"\s*:\s*"Youtube"/i.test(input.slice(0, 4096)));
+    const runtime = hasYtTarget ? youtubeRuntime(ytdlpCmd) : [];
     const ffmpegDir = !userArgs.includes('--ffmpeg-location') ? resolveFfmpegLocation() : null;
     const ffmpegArgs = ffmpegDir ? ['--ffmpeg-location', ffmpegDir] : [];
     const cacheArgs = (process.env.VIDEOKIT_CACHE_DIR && !userArgs.includes('--cache-dir'))
@@ -1344,8 +1391,110 @@ function resolveSubLangs(subLang) {
     return s;
 }
 
-const YT_FALLBACK_CLIENT_ARGS = ['--extractor-args', 'youtube:player_client=android_vr,tv,web_safari'];
+// 实测 yt-dlp 2026.11+：在默认直连（不使用 VPN）与代理下，visionos/tv_embedded 均免登录高速直出 1080p/2K/4K 分离流（约 6.6s，比 mediaconnect 快 30%+）；
+// 旧版 android_vr 在直连下仅返回单条 360p (itag=18)，且携带 YouTube 登录 Cookie 时 Web 客户端受 SABR 限制也常仅返回 360p。
+const YT_FALLBACK_CLIENT_ARGS = ['--extractor-args', 'youtube:player_client=visionos,tv_embedded'];
 const YT_FALLBACK_CLIENT_ARGS_2 = ['--extractor-args', 'youtube:player_client=ios,mweb,web_embedded'];
+const YT_CLIENT_RETRYABLE_RE = /HTTP Error 40[13]|YouTube 未返回|YouTube 要求登录|Requested format|nsig|Unable to extract|Failed to extract|Sign in to confirm|page needs to be reloaded|try again later|po_token|SABR|连不上该网站|Failed to connect|timed? ?out|Connection (?:reset|aborted|refused)|TransportError/i;
+
+/** 检测 YouTube 解析结果中真实可播的直链最高分辨率与含音轨 HLS 最高分辨率 */
+function inspectYoutubePlayableHeights(info) {
+    if (!info || info.entries || info.is_live || info.live_status === 'is_live') {
+        return { hasFormats: false, maxDirectHeight: 0, maxHlsMuxedHeight: 0, maxAnyHeight: 0 };
+    }
+    const formats = Array.isArray(info.formats) ? info.formats : [];
+    const withUrl = formats.filter(f => f && typeof f.url === 'string' && /^https?:\/\//i.test(f.url) && !f.has_drm);
+    if (!withUrl.length) {
+        return { hasFormats: false, maxDirectHeight: 0, maxHlsMuxedHeight: 0, maxAnyHeight: 0 };
+    }
+    const hasDirectAudio = withUrl.some(f => {
+        const proto = String(f.protocol || '').toLowerCase();
+        if (proto.includes('m3u8') || proto.includes('dash') || proto === 'mhtml' || /\.m3u8(?:$|\?)/i.test(String(f.url))) return false;
+        return f.vcodec === 'none' && f.acodec && f.acodec !== 'none';
+    });
+    let maxDirectHeight = 0;
+    let maxHlsMuxedHeight = 0;
+    let maxAnyHeight = 0;
+    for (const f of withUrl) {
+        const ext = String(f.ext || '').toLowerCase();
+        const proto = String(f.protocol || '').toLowerCase();
+        const vcodec = f.vcodec == null ? '' : String(f.vcodec).toLowerCase();
+        const acodec = f.acodec == null ? '' : String(f.acodec).toLowerCase();
+        if (vcodec === 'none' || ext === 'mhtml' || proto === 'mhtml') continue;
+        const w = Number(f.width) || 0;
+        const hRaw = Number(f.height) || 0;
+        const h = (w > 0 && hRaw > 0) ? Math.round(Math.min(w, hRaw)) : Math.round(hRaw);
+        if (!(h > 0)) continue;
+        if (h > maxAnyHeight) maxAnyHeight = h;
+        const isHls = proto.includes('m3u8') || /\.m3u8(?:$|\?)/i.test(String(f.url));
+        const hasAudio = acodec !== '' && acodec !== 'none';
+        if (isHls) {
+            if (hasAudio && h > maxHlsMuxedHeight) maxHlsMuxedHeight = h;
+        } else if (!proto.includes('dash') && (proto === '' || proto === 'https' || proto === 'http')) {
+            if ((hasAudio || hasDirectAudio) && h > maxDirectHeight) maxDirectHeight = h;
+        }
+    }
+    return { hasFormats: maxAnyHeight > 0, maxDirectHeight, maxHlsMuxedHeight, maxAnyHeight };
+}
+
+function needsYoutubeHdUpgrade(info) {
+    const caps = inspectYoutubePlayableHeights(info);
+    return caps.hasFormats && caps.maxDirectHeight <= 480;
+}
+
+/**
+ * YouTube 低清（如 Cookie 触发 Web SABR 锁 360p itag=18 或单客户端降级）自动无感提档：
+ * 剥离非必需 Cookie 切换免登录高清客户端组（visionos/tv_embedded/mediaconnect → web_embedded），
+ * 若获得更高分辨率流则无缝替换；若视频确属私密/会员专属导致免登录失败，则安全保留原已认证结果。
+ */
+async function tryUpgradeYoutubeHdInfo(targetUrl, baseInfo, baseRoute, netSnapshot, buildArgs) {
+    if (!isYoutube(targetUrl) || !needsYoutubeHdUpgrade(baseInfo)) {
+        return { info: baseInfo, route: baseRoute ? { ...baseRoute, hdProbed: true } : { isPublic: true, direct: false, hdProbed: true } };
+    }
+    let bestInfo = baseInfo;
+    let bestCaps = inspectYoutubePlayableHeights(baseInfo);
+    let bestRoute = baseRoute || { isPublic: true, direct: false };
+    const effectiveProxy = (!baseRoute?.direct && netSnapshot?.proxy) ? netSnapshot.proxy : '';
+    const anonPrefix = effectiveProxy ? ['--ignore-config', '--proxy', effectiveProxy] : ['--ignore-config', '--proxy', ''];
+
+    const probeOnce = async (extraArgs, label) => {
+        try {
+            const r = await spawnYtDlp([...anonPrefix, '--socket-timeout', '12', ...buildArgs(extraArgs)], { timeout: 45000, label });
+            const firstLine = String(r.stdout || '').trim().split('\n').find(l => l.trim());
+            if (!firstLine) return null;
+            const parsed = JSON.parse(firstLine);
+            return (parsed && !parsed.entries) ? parsed : null;
+        } catch {
+            return null;
+        }
+    };
+
+    const cand1 = await probeOnce([...YT_FALLBACK_CLIENT_ARGS], '(YouTube 高清提档 1)');
+    if (cand1) {
+        const caps1 = inspectYoutubePlayableHeights(cand1);
+        if (caps1.maxDirectHeight > bestCaps.maxDirectHeight
+            || (caps1.maxDirectHeight === bestCaps.maxDirectHeight && caps1.maxHlsMuxedHeight > bestCaps.maxHlsMuxedHeight)) {
+            bestInfo = cand1;
+            bestCaps = caps1;
+            bestRoute = { ...bestRoute, isPublic: true, hdUpgraded: true };
+        }
+    }
+
+    if (bestCaps.maxDirectHeight <= 480 && bestCaps.maxHlsMuxedHeight <= 480) {
+        const cand2 = await probeOnce([...YT_FALLBACK_CLIENT_ARGS_2, '--force-ipv4'], '(YouTube 高清提档 2)');
+        if (cand2) {
+            const caps2 = inspectYoutubePlayableHeights(cand2);
+            if (caps2.maxDirectHeight > bestCaps.maxDirectHeight
+                || (caps2.maxDirectHeight === bestCaps.maxDirectHeight && caps2.maxHlsMuxedHeight > bestCaps.maxHlsMuxedHeight)) {
+                bestInfo = cand2;
+                bestCaps = caps2;
+                bestRoute = { ...bestRoute, isPublic: true, hdUpgraded: true };
+            }
+        }
+    }
+
+    return { info: bestInfo, route: { ...bestRoute, hdProbed: true } };
+}
 
 function getEmbedHelper() {
     return require('./instagramEmbed');
@@ -1400,16 +1549,16 @@ async function analyzeVideo(url, options = {}) {
         res = await runYtDlp(buildArgs(), 120000);
     } catch (err) {
         const raw = `${err?.stderr || ''}\n${err?.message || ''}`;
-        // 1) YouTube 双梯队免登录客户端兜底（android_vr/tv/web_safari → ios/mweb/web_embedded）
+        // 1) YouTube 双梯队免登录客户端兜底（visionos/tv_embedded → ios/mweb/web_embedded）
         const canYtFallback = !!options.clientFallback && isYoutube(targetUrl)
-            && /HTTP Error 403|YouTube 未返回|Requested format|nsig|Unable to extract|Sign in to confirm/i.test(raw);
+            && YT_CLIENT_RETRYABLE_RE.test(raw);
         if (canYtFallback) {
             try {
-                res = await runYtDlp(buildArgs([...YT_FALLBACK_CLIENT_ARGS, '--force-ipv4']), 120000);
+                res = await runYtDlp(buildArgs([...YT_FALLBACK_CLIENT_ARGS, '--force-ipv4']), 90000);
             } catch (err2) {
                 const raw2 = `${err2?.stderr || ''}\n${err2?.message || ''}`;
-                if (/HTTP Error 403|YouTube 未返回|Requested format|nsig|Unable to extract|Sign in to confirm/i.test(raw2)) {
-                    res = await runYtDlp(buildArgs([...YT_FALLBACK_CLIENT_ARGS_2, '--force-ipv4']), 120000);
+                if (YT_CLIENT_RETRYABLE_RE.test(raw2)) {
+                    res = await runYtDlp(buildArgs([...YT_FALLBACK_CLIENT_ARGS_2, '--force-ipv4']), 90000);
                 } else {
                     throw err2;
                 }
@@ -1512,25 +1661,287 @@ async function analyzeVideo(url, options = {}) {
                 entries,
             };
         }
+        let finalInfo = info;
+        let finalRoute = route;
+        if (options.clientFallback && isYoutube(targetUrl) && needsYoutubeHdUpgrade(finalInfo)) {
+            const netSnap = await networkArgs(loadDownloadSettings(), [targetUrl], { forExecution: false });
+            const upgraded = await tryUpgradeYoutubeHdInfo(targetUrl, finalInfo, finalRoute, netSnap, buildArgs);
+            finalInfo = upgraded.info;
+            finalRoute = upgraded.route;
+        }
         // 小组帖编号不等于视频编号，保留原帖链接。
-        rememberFacebook(targetUrl, info, route);
-        const source = facebookUrl(targetUrl) ? targetUrl : (info.webpage_url || targetUrl);
+        rememberFacebook(targetUrl, finalInfo, finalRoute);
+        const source = facebookUrl(targetUrl) ? targetUrl : (finalInfo.webpage_url || targetUrl);
         return {
-            id: info.id || '',
-            title: info.title || '未知',
+            id: finalInfo.id || '',
+            title: finalInfo.title || '未知',
             url: source,
             webpage_url: source,
-            duration: info.duration || 0,
-            thumbnail: pickThumbnail(info),
-            uploader: info.uploader || info.channel || '',
+            duration: finalInfo.duration || 0,
+            thumbnail: pickThumbnail(finalInfo),
+            uploader: finalInfo.uploader || finalInfo.channel || '',
             platform: detectPlatform(source),
-            available_heights: extractAvailableHeights(info),
-            quality_options: extractQualityOptions(info),
-            audio_tracks: extractAudioTracks(info),
-            chapters: extractChapters(info),
-            is_live: !!info.is_live || info.live_status === 'is_live',
-            live_status: info.live_status || '',
+            available_heights: extractAvailableHeights(finalInfo),
+            quality_options: extractQualityOptions(finalInfo),
+            audio_tracks: extractAudioTracks(finalInfo),
+            chapters: extractChapters(finalInfo),
+            is_live: !!finalInfo.is_live || finalInfo.live_status === 'is_live',
+            live_status: finalInfo.live_status || '',
             is_playlist: false,
+        };
+    }
+
+    throw new Error('无法解析视频信息');
+}
+
+/** 仅限主进程内部使用（在线播放器）：解析并返回完整媒体信息与成功线路，自动与下载缓存双向复用 */
+async function resolvePlayableInfo(url, options = {}) {
+    const maxEntries = options.maxEntries !== undefined ? Math.max(0, parseInt(options.maxEntries, 10) || 0) : 50;
+    let targetUrl = normalizeAnalyzeUrl(url, { singleOnly: !!options.singleOnly });
+    targetUrl = assertSafeExternalHttpUrl(targetUrl);
+    targetUrl = await resolveFbShareIfNeeded(targetUrl, options.clientFallback !== false);
+    targetUrl = assertSafeExternalHttpUrl(targetUrl);
+    const singleVideoUrl = options.singleOnly ? '' : extractSingleVideoUrl(targetUrl);
+    const safeReferer = /^https?:\/\/[^\s]+$/i.test(String(options.referer || '').trim()) ? String(options.referer).trim() : '';
+
+    // 优先命中主进程短时缓存（避免从下载页切到在线播放或切画质时二次解析）
+    if (!options.forceRefresh) {
+        const netProbe = await networkArgs(loadDownloadSettings(), [targetUrl], { forExecution: false });
+        const curProfile = JSON.stringify({ proxy: netProbe.proxy || '', cookies: netProbe.cookies || '' });
+        const cached = analyzed.get(targetUrl);
+        if (cached && cached.expires > Date.now() && (!cached.route?.profile || cached.route.profile === curProfile)) {
+            try {
+                const info = JSON.parse(cached.json);
+                if (isYoutube(targetUrl) && options.clientFallback !== false && !cached.route?.hdProbed && needsYoutubeHdUpgrade(info)) {
+                    analyzed.delete(targetUrl);
+                } else {
+                    const source = facebookUrl(targetUrl) ? targetUrl : (info.webpage_url || targetUrl);
+                    return {
+                        is_playlist: false,
+                        info,
+                        route: { ...cached.route, effectiveProxy: cached.route?.direct ? '' : (netProbe.proxy || '') },
+                        igEmbed: null,
+                        summary: {
+                            id: info.id || '',
+                            title: info.title || '未知',
+                            url: source,
+                            webpage_url: source,
+                            duration: info.duration || 0,
+                            thumbnail: pickThumbnail(info),
+                            uploader: info.uploader || info.channel || '',
+                            platform: detectPlatform(source),
+                            available_heights: extractAvailableHeights(info),
+                            quality_options: extractQualityOptions(info),
+                            audio_tracks: extractAudioTracks(info),
+                            chapters: extractChapters(info),
+                            is_live: !!info.is_live || info.live_status === 'is_live',
+                            live_status: info.live_status || '',
+                            is_playlist: false,
+                        },
+                    };
+                }
+            } catch {
+                analyzed.delete(targetUrl);
+            }
+        }
+        const igCached = igEmbedCache.get(targetUrl);
+        if (igCached && igCached.expires > Date.now() && igCached.embed?.video_url) {
+            const embed = igCached.embed;
+            return {
+                is_playlist: false,
+                info: null,
+                route: { isPublic: true, direct: !netProbe.proxy, effectiveProxy: netProbe.proxy || '' },
+                igEmbed: embed,
+                summary: {
+                    id: embed.id,
+                    title: embed.title,
+                    url: targetUrl,
+                    webpage_url: targetUrl,
+                    duration: embed.duration || 0,
+                    thumbnail: embed.thumbnail || '',
+                    uploader: embed.uploader || '',
+                    platform: 'instagram',
+                    available_heights: [],
+                    quality_options: [],
+                    audio_tracks: [],
+                    chapters: [],
+                    is_live: false,
+                    live_status: '',
+                    anonymous_embed: true,
+                    is_playlist: false,
+                },
+            };
+        }
+    }
+
+    const buildArgs = (extra = []) => {
+        const a = ['--dump-json', '--flat-playlist', '--no-warnings', '--socket-timeout', '12'];
+        if (maxEntries > 0) a.push('--playlist-end', String(maxEntries));
+        if (options.forceIpv4) a.push('--force-ipv4');
+        if (safeReferer) a.push('--referer', safeReferer);
+        if (extra.length) a.push(...extra);
+        a.push('--', targetUrl);
+        return a;
+    };
+
+    const netSnapshot = await networkArgs(loadDownloadSettings(), [targetUrl], { forExecution: false });
+    let res;
+    try {
+        res = await runYtDlp(buildArgs(), 45000);
+    } catch (err) {
+        const raw = `${err?.stderr || ''}\n${err?.message || ''}`;
+        const canYtFallback = options.clientFallback !== false && isYoutube(targetUrl)
+            && YT_CLIENT_RETRYABLE_RE.test(raw);
+        if (canYtFallback) {
+            try {
+                res = await runYtDlp(buildArgs([...YT_FALLBACK_CLIENT_ARGS, '--force-ipv4']), 60000);
+            } catch (err2) {
+                const raw2 = `${err2?.stderr || ''}\n${err2?.message || ''}`;
+                if (YT_CLIENT_RETRYABLE_RE.test(raw2)) {
+                    res = await runYtDlp(buildArgs([...YT_FALLBACK_CLIENT_ARGS_2, '--force-ipv4']), 60000);
+                } else {
+                    throw err2;
+                }
+            }
+        } else if (options.clientFallback !== false && detectPlatform(targetUrl) === 'instagram'
+            && /login|要求登录|rate-limit|empty media|401|403/i.test(raw)) {
+            const embed = await tryInstagramAnonymousEmbed(targetUrl);
+            if (embed && embed.video_url) {
+                rememberIgEmbed(targetUrl, embed);
+                return {
+                    is_playlist: false,
+                    info: null,
+                    route: { isPublic: true, direct: !netSnapshot.proxy, effectiveProxy: netSnapshot.proxy || '' },
+                    igEmbed: embed,
+                    summary: {
+                        id: embed.id,
+                        title: embed.title,
+                        url: targetUrl,
+                        webpage_url: targetUrl,
+                        duration: embed.duration || 0,
+                        thumbnail: embed.thumbnail || '',
+                        uploader: embed.uploader || '',
+                        platform: 'instagram',
+                        available_heights: [],
+                        quality_options: [],
+                        audio_tracks: [],
+                        chapters: [],
+                        is_live: false,
+                        live_status: '',
+                        anonymous_embed: true,
+                        is_playlist: false,
+                    },
+                };
+            }
+            throw err;
+        } else {
+            throw err;
+        }
+    }
+
+    const { stdout, route } = res;
+    const effectiveProxy = route?.direct ? '' : (netSnapshot.proxy || '');
+    const lines = stdout.trim().split('\n').filter(l => l.trim());
+
+    if (lines.length > 1) {
+        let plTitle = '';
+        let plUploader = '';
+        const entries = lines.map(line => {
+            try {
+                const info = JSON.parse(line);
+                if (!plTitle) plTitle = info.playlist_title || info.playlist || '';
+                if (!plUploader) plUploader = info.playlist_uploader || info.playlist_channel || info.channel || info.uploader || '';
+                const itemUrl = info.webpage_url || info.url || info.original_url;
+                return {
+                    id: info.id || '',
+                    title: info.title || 'Unknown',
+                    url: info.url || info.webpage_url || info.original_url,
+                    webpage_url: itemUrl,
+                    duration: info.duration || 0,
+                    thumbnail: pickThumbnail(info),
+                    uploader: info.uploader || info.channel || plUploader || '',
+                    platform: detectPlatform(itemUrl || targetUrl),
+                };
+            } catch { return null; }
+        }).filter(Boolean);
+        return {
+            is_playlist: true,
+            title: plTitle || plUploader || '播放列表',
+            uploader: plUploader,
+            source_url: targetUrl,
+            truncated: maxEntries > 0 && entries.length >= maxEntries,
+            max_entries: maxEntries,
+            single_video_url: singleVideoUrl,
+            platform: detectPlatform(targetUrl),
+            entries,
+        };
+    }
+
+    if (lines.length === 1) {
+        const info = JSON.parse(lines[0]);
+        if (info.entries) {
+            const plUploader = info.uploader || info.channel || info.playlist_uploader || '';
+            const entries = (info.entries || []).map(e => {
+                const itemUrl = e.webpage_url || e.url;
+                return {
+                    id: e.id || '',
+                    title: e.title || 'Unknown',
+                    url: e.url || e.webpage_url,
+                    webpage_url: itemUrl,
+                    duration: e.duration || 0,
+                    thumbnail: pickThumbnail(e),
+                    uploader: e.uploader || e.channel || plUploader || '',
+                    platform: detectPlatform(itemUrl || targetUrl),
+                };
+            });
+            return {
+                is_playlist: true,
+                title: info.title || plUploader || '播放列表',
+                uploader: plUploader,
+                source_url: targetUrl,
+                truncated: maxEntries > 0 && entries.length >= maxEntries,
+                max_entries: maxEntries,
+                single_video_url: singleVideoUrl,
+                platform: detectPlatform(targetUrl),
+                entries,
+            };
+        }
+        let finalInfo = info;
+        let finalRoute = route;
+        if (options.clientFallback !== false && isYoutube(targetUrl)) {
+            if (needsYoutubeHdUpgrade(finalInfo)) {
+                const upgraded = await tryUpgradeYoutubeHdInfo(targetUrl, finalInfo, finalRoute, netSnapshot, buildArgs);
+                finalInfo = upgraded.info;
+                finalRoute = upgraded.route;
+            } else {
+                finalRoute = { ...(finalRoute || { isPublic: true, direct: false }), hdProbed: true };
+            }
+        }
+        const finalEffectiveProxy = finalRoute?.direct ? '' : (netSnapshot.proxy || '');
+        rememberAnalyzedVideo(targetUrl, finalInfo, finalRoute);
+        const source = facebookUrl(targetUrl) ? targetUrl : (finalInfo.webpage_url || targetUrl);
+        return {
+            is_playlist: false,
+            info: finalInfo,
+            route: { ...(finalRoute || { isPublic: true, direct: false }), effectiveProxy: finalEffectiveProxy },
+            igEmbed: null,
+            summary: {
+                id: finalInfo.id || '',
+                title: finalInfo.title || '未知',
+                url: source,
+                webpage_url: source,
+                duration: finalInfo.duration || 0,
+                thumbnail: pickThumbnail(finalInfo),
+                uploader: finalInfo.uploader || finalInfo.channel || '',
+                platform: detectPlatform(source),
+                available_heights: extractAvailableHeights(finalInfo),
+                quality_options: extractQualityOptions(finalInfo),
+                audio_tracks: extractAudioTracks(finalInfo),
+                chapters: extractChapters(finalInfo),
+                is_live: !!finalInfo.is_live || finalInfo.live_status === 'is_live',
+                live_status: finalInfo.live_status || '',
+                is_playlist: false,
+            },
         };
     }
 
@@ -1903,7 +2314,9 @@ async function downloadTask(url, options = {}) {
     const sectionTag = isSectionCut ? formatSectionFilenameTag(sectionStart, sectionEnd) : '';
     const isLiveMode = !subtitleOnly && (!!liveFromStart || !!isLive);
     const isSplitChapters = !subtitleOnly && !isSectionCut && !isLiveMode && !!splitChapters;
-    const aria2Exe = useAria2 && !subtitleOnly && !isSectionCut && !isSplitChapters && !isLiveMode ? resolveAria2c() : '';
+    // YouTube 不使用 aria2c：实测 googlevideo 对 aria2c 的每条 Range 连接单独限速约 0.15MB/s（16 线程仅约 2.5MB/s），
+    // 而 yt-dlp 原生下载器（10M 分块）单连接可达 11MB/s 以上，故 YouTube 一律走原生高速直连
+    const aria2Exe = useAria2 && !isYt && !subtitleOnly && !isSectionCut && !isSplitChapters && !isLiveMode ? resolveAria2c() : '';
     const netPreview = aria2Exe ? await networkArgs(loadDownloadSettings(), [cleanUrl]) : null;
     // 直连或 HTTP/HTTPS 代理直接启用 aria2c 16 线程；若用户配置了 SOCKS5 代理，自动启动带会话鉴权的本地 HTTP→SOCKS5 隧道桥
     // 含认证凭据的代理通过临时受限配置文件 --conf-path 传给 aria2c，杜绝命令行泄露与参数注入
@@ -1917,8 +2330,9 @@ async function downloadTask(url, options = {}) {
         const lines = [`all-proxy=${stripLine(cleanOrigin)}`];
         if (user) lines.push(`all-proxy-user=${stripLine(user)}`);
         if (pass) lines.push(`all-proxy-passwd=${stripLine(pass)}`);
-        const fp = path.join(os.tmpdir(), `vk-aria-${crypto.randomBytes(12).toString('hex')}.conf`);
-        fs.writeFileSync(fp, lines.join('\n') + '\n', { encoding: 'utf8', mode: 0o600 });
+        const authTmpDir = require('./settings').getSecureTmpDir('auth');
+        const fp = path.join(authTmpDir, `vk-aria-${crypto.randomBytes(12).toString('hex')}.conf`);
+        fs.writeFileSync(fp, lines.join('\n') + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
         return fp;
     };
     if (aria2Exe) {
@@ -2071,6 +2485,7 @@ async function downloadTask(url, options = {}) {
     let lastDestination = '';
     let lastStage = 'starting';
     let archiveSkipped = false;
+    const smoothSpeed = createSpeedSmoother();
     const emit = payload => {
         if (typeof onProgress === 'function') {
             try { onProgress({ jobId, url, ...payload }); } catch { }
@@ -2109,6 +2524,18 @@ async function downloadTask(url, options = {}) {
         }
         if (parsed.filepath && (parsed.stage === 'merging' || parsed.stage === 'converting' || parsed.stage === 'already')) {
             detectedFile = parsed.filepath;
+        }
+        // 原生下载（无 aria2c 连接数）改用平滑速度与剩余时间，避免分块切换时速度乱跳
+        if (parsed.stage === 'downloading' && !parsed.connections) {
+            const bytesNow = parseByteLabel(parsed.downloaded);
+            const bps = smoothSpeed(bytesNow);
+            if (bps !== null && bps > 0) {
+                parsed.speed = formatSpeedLabel(bps);
+                const totalBytes = parseByteLabel(parsed.total);
+                if (Number.isFinite(totalBytes) && totalBytes > bytesNow) parsed.eta = formatEtaLabel((totalBytes - bytesNow) / bps);
+            } else if (!parsed.speed || /unknown/i.test(parsed.speed)) {
+                parsed.speed = '';
+            }
         }
         lastStage = parsed.stage;
         emit(parsed);
@@ -2177,6 +2604,21 @@ async function downloadTask(url, options = {}) {
                             : '正在连接并解析媒体流…',
         });
 
+        if (isYt && canReuseParsed && !audioOnly && !analyzed.has(cleanUrl)) {
+            const wantH = quality && quality !== 'best' ? (parseInt(String(quality).replace('p', ''), 10) || 1080) : 2160;
+            if (wantH >= 720) {
+                const ytNetProbe = await networkArgs(loadDownloadSettings(), [cleanUrl], { forExecution: false });
+                if (ytNetProbe.cookies) {
+                    await resolvePlayableInfo(cleanUrl, {
+                        singleOnly: true,
+                        forceIpv4: currentForceIpv4,
+                        referer: safeReferer,
+                        clientFallback: true,
+                    }).catch(() => null);
+                }
+            }
+        }
+
         for (let attempt = 0; attempt < 4; attempt++) {
             try {
                 await runOnce({
@@ -2239,9 +2681,9 @@ async function downloadTask(url, options = {}) {
                     emit({ stage: 'starting', percent: 0, message: '字幕被限流（429），正自动跳过字幕下载视频…' });
                     continue;
                 }
-                // 5) YouTube 双梯队免登录客户端兜底（android_vr/tv/web_safari → ios/mweb/web_embedded + IPv4）
+                // 5) YouTube 双梯队免登录客户端兜底（visionos/tv_embedded → ios/mweb/web_embedded + IPv4）
                 const isYtClientRetryable = isYt && clientFallbackTier < 2 && !subtitleOnly
-                    && /HTTP Error 403|YouTube 未返回|Requested format|nsig|Unable to extract|Sign in to confirm/i.test(rawErr);
+                    && YT_CLIENT_RETRYABLE_RE.test(rawErr);
                 if (isYtClientRetryable) {
                     clientFallbackTier++;
                     currentForceIpv4 = true;
@@ -2813,61 +3255,119 @@ async function verifyOfficialYtDlpChecksum(exePath, version, proxy = '') {
     return { expected, actual };
 }
 
-/** 一键更新内置 yt-dlp.exe（自动备份、走代理、只读目录自动迁至可写数据目录、官方 SHA2-256SUMS 强校验、失败自动回滚） */
+/** 一键更新内置 yt-dlp.exe（先验官方 SHA2-256SUMS、下载至非可执行 .tmp 文件校验通过后再原子替换，零未验先执行 TOCTOU） */
 async function updateEngine() {
     const before = await getEngineInfo();
     if (!before.can_self_update) {
         throw new Error('当前下载引擎不是独立 yt-dlp.exe，无法自动更新');
     }
-    let exePath = before.ytdlp_path;
-    let backupPath = exePath + '.bak';
-    let migratedToUserDir = false;
-    try {
-        fs.copyFileSync(exePath, backupPath);
-    } catch (e) {
-        // 若软件解压在 Program Files 等只读目录，自动复制到可写用户数据目录再更新，彻底解决 Win11 权限限制
-        const writableTarget = userUpdatedYtDlpPath();
-        if (!writableTarget || path.resolve(writableTarget) === path.resolve(exePath)) {
-            throw new Error(`更新前无法备份引擎文件（可能目录无写权限）：${e.message}`);
-        }
-        try {
-            fs.mkdirSync(path.dirname(writableTarget), { recursive: true });
-            fs.copyFileSync(exePath, writableTarget);
-            exePath = writableTarget;
-            backupPath = exePath + '.bak';
-            fs.copyFileSync(exePath, backupPath);
-            migratedToUserDir = true;
-        } catch (e2) {
-            throw new Error(`无法在数据目录创建可写引擎副本：${e2.message}`);
-        }
-    }
+    const appUpdater = require('./appUpdater');
     const netInfo = await networkArgs(loadDownloadSettings());
-    const proxyArgs = netInfo.proxy ? ['--proxy', netInfo.proxy] : [];
+    const proxy = netInfo.proxy || '';
+    const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+
+    // 1. 先通过官方 HTTPS Release 获取最新版本号（支持 API 限流自动回退 /releases/latest 302）
+    let latestTag = '';
     try {
-        const res = await spawnYtDlp([...proxyArgs, '-U'], { timeout: 120000, label: '(self-update)' });
-        const after = await getEngineInfo();
-        if (!after.has_ytdlp) throw new Error('更新后的引擎无法运行，已自动回滚');
-        const updated = after.version !== before.version;
-        let checksumVerified = false;
-        if (updated) {
-            await verifyOfficialYtDlpChecksum(exePath, after.version, netInfo.proxy || '');
-            checksumVerified = true;
-        }
-        try { fs.unlinkSync(backupPath); } catch { }
-        const output = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+        const metaJson = await appUpdater.fetchOfficialHttpsText(
+            'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest',
+            { allowedHosts: ['api.github.com', 'github.com'], proxy, timeoutMs: 18000 }
+        );
+        latestTag = String(JSON.parse(metaJson)?.tag_name || '').trim();
+    } catch {
+        // GitHub API 403/429 时通过官方 releases/latest 页面提取 tag
+        const html = await appUpdater.fetchOfficialHttpsText(
+            'https://github.com/yt-dlp/yt-dlp/releases/latest',
+            { allowedHosts: ['github.com'], proxy, timeoutMs: 18000, maxBytes: 512 * 1024 }
+        );
+        const tm = String(html || '').match(/\/yt-dlp\/yt-dlp\/releases\/tag\/([0-9]{4}\.[0-9]{2}\.[0-9]{2}(?:\.[0-9]+)?)/);
+        if (tm) latestTag = tm[1];
+    }
+    if (!/^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(?:\.[0-9]+)?$/.test(latestTag)) {
+        throw new Error(`无法获取合法的官方 yt-dlp 版本号（${latestTag || '网络受限'}）`);
+    }
+
+    if (latestTag === before.version) {
+        await verifyOfficialYtDlpChecksum(before.ytdlp_path, before.version, proxy);
         return {
             ok: true,
-            updated,
-            checksum_verified: checksumVerified,
+            updated: false,
+            checksum_verified: true,
+            migrated_to_user_dir: false,
+            old_version: before.version,
+            new_version: before.version,
+            message: `当前已是最新版本（${before.version}，官方 SHA-256 校验通过）`,
+            detail: '',
+        };
+    }
+
+    // 2. 先拉取官方 SHA2-256SUMS 提取目标二进制哈希（绝不执行未校验二进制）
+    const sumsUrl = `https://github.com/yt-dlp/yt-dlp/releases/download/${encodeURIComponent(latestTag)}/SHA2-256SUMS`;
+    const sumsText = await appUpdater.fetchOfficialHttpsText(sumsUrl, {
+        allowedHosts: ['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'],
+        proxy,
+        timeoutMs: 20000,
+    });
+    const escapedBin = binName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const sumMatch = String(sumsText || '').match(new RegExp(`^([0-9a-f]{64})\\s+\\*?${escapedBin}\\s*$`, 'im'));
+    if (!sumMatch) {
+        throw new Error(`官方 SHA2-256SUMS 中未找到 ${binName} 校验值，已中止更新`);
+    }
+    const expectedSha256 = sumMatch[1].toLowerCase();
+
+    // 3. 确定可写目标路径（Program Files 等只读目录自动迁往用户数据目录）
+    let exePath = before.ytdlp_path;
+    let migratedToUserDir = false;
+    try {
+        fs.accessSync(path.dirname(exePath), fs.constants.W_OK);
+    } catch {
+        const writableTarget = userUpdatedYtDlpPath();
+        if (!writableTarget || path.resolve(writableTarget) === path.resolve(exePath)) {
+            throw new Error('当前程序目录为只读且无法定位可写的用户引擎目录');
+        }
+        fs.mkdirSync(path.dirname(writableTarget), { recursive: true });
+        exePath = writableTarget;
+        migratedToUserDir = true;
+    }
+
+    // 4. 流式下载到非可执行 .tmp 文件，在主进程完成 SHA-256 校验通过后才原子替换并执行 --version 确认
+    const tmpDownload = `${exePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    const backupPath = `${exePath}.bak`;
+    try {
+        const binUrl = `https://github.com/yt-dlp/yt-dlp/releases/download/${encodeURIComponent(latestTag)}/${binName}`;
+        await appUpdater.downloadOfficialHttpsBinary(binUrl, tmpDownload, {
+            allowedHosts: ['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'],
+            proxy,
+            timeoutMs: 120000,
+            maxBytes: 64 * 1024 * 1024,
+        });
+        const actualSha256 = crypto.createHash('sha256').update(fs.readFileSync(tmpDownload)).digest('hex').toLowerCase();
+        if (actualSha256 !== expectedSha256) {
+            throw new Error(`安全校验失败：下载的 ${binName} SHA-256 与官方发布清单不一致，已拦截落地`);
+        }
+        if (fs.existsSync(exePath)) {
+            fs.copyFileSync(exePath, backupPath);
+        }
+        if (process.platform !== 'win32') {
+            try { fs.chmodSync(tmpDownload, 0o755); } catch { }
+        }
+        fs.renameSync(tmpDownload, exePath);
+
+        const after = await getEngineInfo();
+        if (!after.has_ytdlp) throw new Error('更新后的引擎无法运行，已自动回滚');
+        try { if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath); } catch { }
+        return {
+            ok: true,
+            updated: true,
+            checksum_verified: true,
             migrated_to_user_dir: migratedToUserDir,
             old_version: before.version,
             new_version: after.version,
-            message: updated
-                ? `下载引擎已更新并通过官方 SHA-256 校验：${before.version} → ${after.version}`
-                : `当前已是最新版本（${after.version}）`,
-            detail: output.slice(-400),
+            message: `下载引擎已更新并通过官方 SHA-256 校验：${before.version} → ${after.version}`,
+            detail: `SHA-256: ${actualSha256}`,
         };
     } catch (err) {
+        try { if (fs.existsSync(tmpDownload)) fs.unlinkSync(tmpDownload); } catch { }
         try {
             if (fs.existsSync(backupPath)) {
                 fs.copyFileSync(backupPath, exePath);
@@ -2953,6 +3453,7 @@ async function detectReadableBrowsers() {
 
 module.exports = {
     analyzeVideo,
+    resolvePlayableInfo,
     cancelDownload,
     clearAnalyzedVideos: () => { analyzed.clear(); igEmbedCache.clear(); lastYoutubeRoute = null; },
     downloadTask,
@@ -2974,6 +3475,10 @@ module.exports = {
     verifyOfficialYtDlpChecksum,
     explainYtDlpError,
     parseProgressLine,
+    parseByteLabel,
+    createSpeedSmoother,
+    formatSpeedLabel,
+    formatEtaLabel,
     detectPlatform,
     resolveYtDlp,
     userUpdatedYtDlpPath,
@@ -2988,6 +3493,8 @@ module.exports = {
     quickNetworkCheck,
     runDiagnostics,
     extractQualityOptions,
+    inspectYoutubePlayableHeights,
+    needsYoutubeHdUpgrade,
     extractAudioTracks,
     extractChapters,
     sanitizeSubfolderName,

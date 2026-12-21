@@ -8,6 +8,8 @@
 const http = require('http');
 const https = require('https');
 const tls = require('tls');
+const dns = require('dns');
+const net = require('net');
 
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -75,28 +77,101 @@ function isFacebookShareUrl(rawUrl) {
 const ALLOWED_IG_HOSTS = ['instagram.com', 'instagr.am', 'cdninstagram.com', 'fbcdn.net'];
 const ALLOWED_FB_HOSTS = ['facebook.com', 'fb.com', 'fb.watch', 'fbcdn.net', 'messenger.com'];
 
-function isPrivateIpv4Octets(a, b) {
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254)
-        || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
-        || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+function isPrivateIpv4Octets(a, b, c = 0) {
+    return a === 0 || a === 10 || a === 127
+        || (a === 100 && b >= 64 && b <= 127)
+        || (a === 169 && b === 254)
+        || (a === 172 && b >= 16 && b <= 31)
+        || (a === 192 && b === 0 && (c === 0 || c === 2))
+        || (a === 192 && b === 168)
+        || (a === 198 && (b === 18 || b === 19))
+        || (a === 198 && b === 51 && c === 100)
+        || (a === 203 && b === 0 && c === 113)
+        || a >= 224;
+}
+
+function parseIpv6Words(ip) {
+    let s = String(ip || '').toLowerCase();
+    const zoneIdx = s.indexOf('%');
+    if (zoneIdx >= 0) s = s.slice(0, zoneIdx);
+    const v4Tail = s.match(/^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (v4Tail) {
+        const octs = v4Tail.slice(2).map(Number);
+        if (octs.some(o => o > 255)) return null;
+        s = `${v4Tail[1]}${((octs[0] << 8) | octs[1]).toString(16)}:${((octs[2] << 8) | octs[3]).toString(16)}`;
+    }
+    const halves = s.split('::');
+    if (halves.length > 2) return null;
+    const left = halves[0] ? halves[0].split(':') : [];
+    const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+    const missing = 8 - (left.length + right.length);
+    if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return null;
+    const full = [...left, ...Array(Math.max(0, missing)).fill('0'), ...right];
+    if (full.length !== 8) return null;
+    const words = [];
+    for (const part of full) {
+        if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+        words.push(parseInt(part, 16));
+    }
+    return words;
+}
+
+function isPrivateWordPair(hi, lo) {
+    return isPrivateIpv4Octets((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff);
 }
 
 function isPrivateOrLoopbackHost(hostname) {
     const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
     if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
-    // IPv6 回环 / 未指定 / ULA (fc00::/7) / Link-Local (fe80::/10) / IPv4-mapped (::ffff:...)
-    if (h === '::' || h === '::1' || /^0*:0*:0*:0*:0*:0*:0*:0*1?$/.test(h)) return true;
-    if (/^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)) return true;
-    const v4MappedDotted = h.match(/^::ffff:(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-    if (v4MappedDotted) return isPrivateIpv4Octets(Number(v4MappedDotted[1]), Number(v4MappedDotted[2]));
-    const v4MappedHex = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (v4MappedHex) {
-        const hi = parseInt(v4MappedHex[1], 16);
-        return isPrivateIpv4Octets((hi >> 8) & 0xff, hi & 0xff);
+    if (h.includes('%')) return true;
+
+    const m4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (m4) {
+        const [a, b, c, d] = m4.slice(1).map(Number);
+        if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+        return isPrivateIpv4Octets(a, b, c);
     }
-    const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-    if (!m) return false;
-    return isPrivateIpv4Octets(Number(m[1]), Number(m[2]));
+
+    if (h.includes(':') || net.isIPv6(h)) {
+        const w = parseIpv6Words(h);
+        if (!w) return true;
+        const isZeroPrefix = (n) => w.slice(0, n).every(x => x === 0);
+        if (isZeroPrefix(7) && (w[7] === 0 || w[7] === 1)) return true; // ::/128, ::1/128
+        if ((w[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+        if ((w[0] & 0xffc0) === 0xfe80 || (w[0] & 0xffc0) === 0xfec0) return true; // fe80::/10 & fec0::/10
+        if ((w[0] & 0xff00) === 0xff00) return true; // ff00::/8 Multicast
+        if (w[0] === 0x0100 && w.slice(1, 4).every(x => x === 0)) return true; // 100::/64 Discard
+        if (w[0] === 0x2001 && w[1] === 0x0db8) return true; // 2001:db8::/32 Documentation
+        // ::/96 (IPv4-compatible), ::ffff:0:0/96 (IPv4-mapped), ::ffff:0:0:0/96 (SIIT)
+        if (isZeroPrefix(6)) return isPrivateWordPair(w[6], w[7]);
+        if (isZeroPrefix(5) && w[5] === 0xffff) return isPrivateWordPair(w[6], w[7]);
+        if (isZeroPrefix(4) && w[4] === 0xffff && w[5] === 0) return isPrivateWordPair(w[6], w[7]);
+        // 64:ff9b::/96 & 64:ff9b:1::/48 (RFC 6052 / 8215 NAT64)
+        if (w[0] === 0x0064 && w[1] === 0xff9b && (w[2] === 0 || w[2] === 1)) return isPrivateWordPair(w[6], w[7]);
+        // 2002::/16 (6to4 内嵌 IPv4 在 w[1], w[2])
+        if (w[0] === 0x2002) return isPrivateWordPair(w[1], w[2]);
+        // 2001:0000::/32 (Teredo 客户端 IPv4 按位取反在 w[6]^0xffff, w[7]^0xffff)
+        if (w[0] === 0x2001 && w[1] === 0x0000) return isPrivateWordPair(w[6] ^ 0xffff, w[7] ^ 0xffff);
+    }
+    return false;
+}
+
+/** 防 DNS Rebinding / nip.io 私网解析钩子：在建立直连 TCP 套接字前校验全部解析出的 IP */
+function safeDnsLookup(hostname, options, callback) {
+    const cb = typeof options === 'function' ? options : callback;
+    const opts = typeof options === 'object' && options ? { ...options } : {};
+    if (isPrivateOrLoopbackHost(hostname)) {
+        return process.nextTick(() => cb(Object.assign(new Error('安全策略：拒绝解析私网或回环主机'), { code: 'EACCES' })));
+    }
+    dns.lookup(hostname, { ...opts, all: true }, (err, addrs) => {
+        if (err) return cb(err);
+        const list = Array.isArray(addrs) ? addrs : [];
+        if (!list.length || list.some(item => isPrivateOrLoopbackHost(item?.address || ''))) {
+            return cb(Object.assign(new Error('安全策略：目标域名解析到私网或本机回环地址，已拦截连接'), { code: 'EACCES' }));
+        }
+        if (opts.all) return cb(null, list);
+        return cb(null, list[0].address, list[0].family);
+    });
 }
 
 function isAllowedRedirectTarget(rawUrl, allowedDomains) {
@@ -140,7 +215,13 @@ async function requestOnce(targetUrl, { method = 'GET', headers = {}, proxy = ''
         if (!httpProxy) {
             return await new Promise((resolve, reject) => {
                 const mod = isHttps ? https : http;
-                const req = mod.request(target, { method, headers: reqHeaders, timeout: timeoutMs }, res => {
+                const req = mod.request(target, {
+                    method,
+                    headers: reqHeaders,
+                    timeout: timeoutMs,
+                    lookup: safeDnsLookup,
+                    ...(isHttps ? { servername: target.hostname, rejectUnauthorized: true } : {}),
+                }, res => {
                     const chunks = [];
                     let total = 0;
                     res.on('data', c => {
@@ -403,6 +484,7 @@ module.exports = {
     isInstagramShareUrl,
     isFacebookShareUrl,
     isPrivateOrLoopbackHost,
+    safeDnsLookup,
     isAllowedRedirectTarget,
     parseInstagramEmbedHtml,
     fetchInstagramEmbed,

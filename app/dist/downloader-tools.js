@@ -399,6 +399,13 @@
       $('dl-url-input').value = list.join('\n');
       B.handleAnalyzeOrInstant(instant);
     }
+    $('dl-clip-play')?.addEventListener('click', () => {
+      if (!capturedClipUrls.length) return;
+      const list = [...capturedClipUrls];
+      capturedClipUrls = [];
+      $('dl-clip-banner').style.display = 'none';
+      window._vkdPlayer?.addUrls?.(list, { playFirst: true });
+    });
     $('dl-clip-analyze').addEventListener('click', () => consumeClipBanner(false));
     $('dl-clip-instant').addEventListener('click', () => consumeClipBanner(true));
     $('dl-clip-dismiss').addEventListener('click', () => { $('dl-clip-banner').style.display = 'none'; });

@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';">
+  <title>VideoToolbox-Countdown</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden; background: transparent;
+      display: flex; align-items: center; justify-content: center;
+      font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    }
+    .hud {
+      width: 248px; height: 248px; border-radius: 36px;
+      background: rgba(11, 15, 25, 0.88);
+      border: 1px solid rgba(99, 138, 255, 0.42);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      backdrop-filter: blur(18px);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 10px; position: relative;
+      animation: popIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes popIn {
+      from { opacity: 0; transform: scale(0.84); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    .ring-wrap { position: relative; width: 146px; height: 146px; display: flex; align-items: center; justify-content: center; }
+    svg.ring { position: absolute; inset: 0; width: 146px; height: 146px; transform: rotate(-90deg); }
+    .ring-bg { fill: none; stroke: rgba(148, 163, 184, 0.2); stroke-width: 8; }
+    .ring-fg {
+      fill: none; stroke: url(#cdGrad); stroke-width: 8; stroke-linecap: round;
+      stroke-dasharray: 389.56; stroke-dashoffset: 0;
+      transition: stroke-dashoffset 0.92s linear;
+    }
+    .num {
+      font-size: 72px; font-weight: 800; color: #f8fafc; line-height: 1;
+      text-shadow: 0 4px 24px rgba(79, 124, 255, 0.65);
+      font-variant-numeric: tabular-nums;
+      animation: numPulse 0.92s ease-out;
+    }
+    .num.go { font-size: 46px; color: #4ade80; text-shadow: 0 4px 24px rgba(34, 197, 94, 0.65); }
+    @keyframes numPulse {
+      0% { opacity: 0.4; transform: scale(1.26); }
+      25% { opacity: 1; transform: scale(1); }
+      100% { opacity: 0.95; transform: scale(0.95); }
+    }
+    .sub { font-size: 12.5px; font-weight: 600; color: #cbd5e1; letter-spacing: 0.4px; }
+    .cancel-btn {
+      margin-top: 2px; border: 1px solid rgba(148, 163, 184, 0.3);
+      background: rgba(30, 41, 59, 0.85); color: #cbd5e1;
+      border-radius: 999px; padding: 4px 14px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    }
+    .cancel-btn:hover { background: rgba(220, 38, 38, 0.88); border-color: #f87171; color: #fff; }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div class="ring-wrap">
+      <svg class="ring" viewBox="0 0 146 146">
+        <defs>
+          <linearGradient id="cdGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#60a5fa"/>
+            <stop offset="100%" stop-color="#ef4444"/>
+          </linearGradient>
+        </defs>
+        <circle class="ring-bg" cx="73" cy="73" r="62"/>
+        <circle id="ring-fg" class="ring-fg" cx="73" cy="73" r="62"/>
+      </svg>
+      <div id="num" class="num">3</div>
+    </div>
+    <div id="sub" class="sub">准备开始录制</div>
+    <button id="btn-cancel" class="cancel-btn" type="button">Esc 取消</button>
+  </div>
+  <script src="./recorder-countdown.js"></script>
+</body>
+</html>

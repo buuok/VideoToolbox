@@ -75,14 +75,33 @@ function hasCookieStorage(file) {
     return (encPath !== file && fs.existsSync(encPath)) || fs.existsSync(file);
 }
 
-/** 解密 Cookie 到短期随机临时文件供单次 yt-dlp 调用，调用方须在 finally 中执行 cleanup() */
+let _authTmpSwept = false;
+function sweepStaleAuthTempFiles() {
+    if (_authTmpSwept) return;
+    _authTmpSwept = true;
+    try {
+        const authDir = require('./settings').getSecureTmpDir('auth');
+        const cutoff = Date.now() - 2 * 3600 * 1000;
+        for (const entry of fs.readdirSync(authDir, { withFileTypes: true })) {
+            if (!entry.isFile() || !/^vk-(?:ck|aria)-[0-9a-f]+\.(?:txt|conf)$/i.test(entry.name)) continue;
+            const fp = path.join(authDir, entry.name);
+            try {
+                if (fs.statSync(fp).mtimeMs < cutoff) fs.unlinkSync(fp);
+            } catch { }
+        }
+    } catch { }
+}
+
+/** 解密 Cookie 到应用私有短期随机临时文件供单次 yt-dlp 调用，调用方须在 finally 中执行 cleanup() */
 function materializeTempCookieFile(kind = 'site') {
+    sweepStaleAuthTempFiles();
     const file = kind === 'youtube' ? youtubeCookiesFilePath() : cookiesFilePath();
     if (!hasCookieStorage(file)) return null;
     const plain = readCookiePlainText(file);
     if (!plain || !plain.trim()) return null;
-    const tmpFile = path.join(os.tmpdir(), `vk-ck-${crypto.randomBytes(12).toString('hex')}.txt`);
-    fs.writeFileSync(tmpFile, plain, { encoding: 'utf8', mode: 0o600 });
+    const authDir = require('./settings').getSecureTmpDir('auth');
+    const tmpFile = path.join(authDir, `vk-ck-${crypto.randomBytes(12).toString('hex')}.txt`);
+    fs.writeFileSync(tmpFile, plain, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     return {
         filePath: tmpFile,
         cleanup: () => { try { fs.unlinkSync(tmpFile); } catch { } },
@@ -325,7 +344,7 @@ function cancelLogin() {
  * - 通过本地环回 CDP 自动检测登录完成、自动导出 Cookie 并自动关闭登录窗
  */
 async function loginWithSystemBrowser(siteKey, { proxy = null, browser = findSystemChromium() } = {}) {
-    const site = SITES[siteKey];
+    const site = Object.hasOwn(SITES, siteKey) ? SITES[siteKey] : null;
     if (!site) throw new Error(`不支持的网站：${siteKey}`);
     if (!browser) return null;
     if (activeBrowserLogin) throw new Error('登录浏览器窗口已经打开，请先在那个窗口里完成登录');
@@ -494,7 +513,7 @@ async function loginWithSystemBrowser(siteKey, { proxy = null, browser = findSys
 
 /** 打开一体化登录窗口：优先借用本机正版 Chrome/Edge（彻底避免 Google 拦截），无系统浏览器时回退内置窗 */
 async function login(siteKey, { proxy = null } = {}) {
-    const site = SITES[siteKey];
+    const site = Object.hasOwn(SITES, siteKey) ? SITES[siteKey] : null;
     if (!site) throw new Error(`不支持的网站：${siteKey}`);
     const sysBrowser = findSystemChromium();
     if (sysBrowser) {
@@ -652,7 +671,7 @@ function parseCookieText(text, siteHint = '') {
         if (!raw.includes(';') && /^[A-Za-z0-9+/\s]+={0,2}$/.test(raw) && raw.length > 30) {
             throw new Error('认不出这段编码：如果是 Share Your Cookies 导出的，请确认是在 youtube.com / facebook.com / instagram.com 页面点「Export Cookies」后复制的完整内容；也可改用 Cookie-Editor「Export → JSON」或 Get cookies.txt LOCALLY');
         }
-        const site = SITES[siteHint];
+        const site = Object.hasOwn(SITES, siteHint) ? SITES[siteHint] : null;
         if (!site) throw new Error('这是一行 “名字=值; …” 格式，请先选是 Instagram 还是 Facebook（或 YouTube）的');
         const body = raw.replace(/^cookie\s*:\s*/i, '');
         const year = Date.now() / 1000 + 365 * 86400;
@@ -770,4 +789,4 @@ async function logout(site = 'all') {
     return status();
 }
 
-module.exports = { SITES, login, cancelLogin, logout, status, toNetscape, cookiesFilePath, youtubeCookiesFilePath, encryptedCookiePath, hasCookieStorage, materializeTempCookieFile, isYoutubeHttpsUrl, matchesDomain, parseCookieText, importCookies, hasSessionSiteLogin, findSystemChromium, getLoginBrowserInfo, normalizeCdpCookies };
+module.exports = { SITES, login, cancelLogin, logout, status, toNetscape, cookiesFilePath, youtubeCookiesFilePath, encryptedCookiePath, hasCookieStorage, readCookiePlainText, materializeTempCookieFile, isYoutubeHttpsUrl, matchesDomain, parseCookieText, importCookies, hasSessionSiteLogin, findSystemChromium, getLoginBrowserInfo, normalizeCdpCookies };

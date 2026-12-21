@@ -7,6 +7,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('recorderUiAPI', {
     sendRegionResult: (payload) => ipcRenderer.send('recorder-ui:region-result', payload),
+    sendCountdownResult: (payload) => ipcRenderer.send('recorder-ui:countdown-result', payload),
     sendAction: (payload) => ipcRenderer.send('recorder-ui:action', payload),
     onState: (cb) => {
         const listener = (_e, data) => { try { cb(data); } catch { } };

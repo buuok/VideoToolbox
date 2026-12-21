@@ -99,9 +99,28 @@ function buildZip(entries) {
 
   const mp = require(path.join(repoRoot, 'app/electron/services/mediaPaths.js'));
   assert.equal(mp.isUncOrDevicePath('\\\\attacker\\share\\a.mp4'), true);
+  assert.equal(mp.isUncOrDevicePath('/\\attacker/share/a.mp4'), true);
+  assert.equal(mp.isUncOrDevicePath('\\/attacker\\share\\a.mp4'), true);
+  assert.throws(() => mp.assertSafeLocalPath('/\\attacker/share/a.mp4'), /UNC|设备/);
+
+  const ig = require(path.join(repoRoot, 'app/electron/services/instagramEmbed.js'));
+  assert.equal(ig.isPrivateOrLoopbackHost('[::7f00:1]'), true);
+  assert.equal(ig.isPrivateOrLoopbackHost('[::ffff:0:7f00:1]'), true);
+  assert.equal(ig.isPrivateOrLoopbackHost('[64:ff9b::7f00:1]'), true);
+  assert.equal(ig.isPrivateOrLoopbackHost('[2002:7f00:1::]'), true);
+  assert.equal(ig.isPrivateOrLoopbackHost('198.18.0.1'), true);
+
+  const sp = require(path.join(repoRoot, 'app/electron/services/streamPlayer.js'));
+  assert.throws(() => sp.assertSafeStreamUrl('file:///C:/Windows/win.ini'));
+  assert.throws(() => sp.assertSafeStreamUrl('http://127.0.0.1:8080/a.mp4'));
+  assert.throws(() => sp.assertSafeStreamUrl('https://[::ffff:127.0.0.1]/a.mp4'));
+  assert.throws(() => sp.assertSafeStreamUrl('http://[::127.0.0.1]/a.mp4'));
+  assert.throws(() => sp.assertSafeStreamUrl('https://u:p@example.com/a.mp4'));
 
   const dlHtml = fs.readFileSync(path.join(repoRoot, 'app/dist/downloader.html'), 'utf8');
   assert(dlHtml.includes("script-src 'self'"));
+  assert(dlHtml.includes("connect-src 'none'"));
+  assert(dlHtml.includes("form-action 'none'"));
 
   fs.rmSync(tmpRoot, { recursive: true, force: true });
   console.log('VideoToolbox security tests: ok');

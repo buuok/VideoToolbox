@@ -12,6 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { fileURLToPath } = require('url');
 const { spawn } = require('child_process');
 const ffmpegService = require('./ffmpeg');
 const settingsService = require('./settings');
@@ -27,6 +28,7 @@ const activeSessions = new Map(); // sessionId -> { stream, webmPath, metaPath, 
 let pendingDisplaySelection = null; // { sourceId, captureSystemAudio, expiresAt }
 let activeRecorderUi = null; // { overlayWin, toolbarWin, cursorTimer, mainWebContents, drawMode, zoomActive, paused, startedAt, pausedAccumMs, pauseStartMs }
 let activeRegionWin = null;
+let activeCountdownWin = null;
 
 function getStagingDir() {
     const dir = path.join(settingsService.getBackendDir(), 'recordings-staging');
@@ -150,7 +152,7 @@ async function listCaptureSources(options = {}) {
             thumbnailSize: { width: 320, height: 180 },
             fetchWindowIcons: true,
         });
-        const excludedNames = new Set(['VideoToolbox-Region', 'VideoToolbox-Overlay', 'VideoToolbox-Toolbar']);
+        const excludedNames = new Set(['VideoToolbox-Region', 'VideoToolbox-Countdown', 'VideoToolbox-Overlay', 'VideoToolbox-Toolbar']);
         for (const src of sources) {
             if (excludedNames.has(src.name)) continue;
             if (src.name && src.name.trim()) {
@@ -187,7 +189,12 @@ async function handleDisplayMediaRequest(request, callback) {
             ? pendingDisplaySelection
             : null;
         pendingDisplaySelection = null;
-        const needWindow = !!(sel?.sourceId && sel.sourceId.startsWith('window:'));
+        // Fail-Closed：仅在主界面刚调用 video/recorder-arm 的 15 秒显式授权窗口期内授予捕获源
+        if (!sel) {
+            callback({});
+            return;
+        }
+        const needWindow = !!(sel.sourceId && sel.sourceId.startsWith('window:'));
         const sources = await desktopCapturer.getSources({
             types: needWindow ? ['window', 'screen'] : ['screen'],
             thumbnailSize: { width: 0, height: 0 },
@@ -266,8 +273,8 @@ function closeStagingStream(sessionId) {
 }
 
 function resolveDefaultRecordingDir(preferredDir = '') {
-    if (preferredDir && typeof preferredDir === 'string' && preferredDir.trim() && !mediaPaths.isUncOrDevicePath(preferredDir)) {
-        const dir = path.resolve(preferredDir.trim());
+    if (preferredDir && typeof preferredDir === 'string' && preferredDir.trim()) {
+        const dir = mediaPaths.assertSafeLocalPath(preferredDir.trim(), '录屏保存目录');
         fs.mkdirSync(dir, { recursive: true });
         return dir;
     }
@@ -465,6 +472,39 @@ async function discardStagingSession(sessionId) {
 
 // ==================== 安全子窗：区域框选、透明画板、防录屏浮条与 F5/F6 热键 ====================
 
+function isRecorderAuxFileUrl(rawUrl, expectedHtmlFile) {
+    try {
+        const u = new URL(String(rawUrl || ''));
+        if (u.protocol !== 'file:' || u.username || u.password) return false;
+        const actual = path.resolve(fileURLToPath(u));
+        const expected = path.resolve(__dirname, '..', '..', 'dist', expectedHtmlFile);
+        return process.platform === 'win32'
+            ? actual.toLowerCase() === expected.toLowerCase()
+            : actual === expected;
+    } catch {
+        return false;
+    }
+}
+
+function hardenRecorderAuxWindow(win, expectedHtmlFile) {
+    if (!win || !win.webContents) return;
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (e, url) => {
+        if (!isRecorderAuxFileUrl(url, expectedHtmlFile)) e.preventDefault();
+    });
+    win.webContents.on('will-redirect', (e, url) => {
+        if (!isRecorderAuxFileUrl(url, expectedHtmlFile)) e.preventDefault();
+    });
+    win.webContents.on('will-attach-webview', (e) => e.preventDefault());
+}
+
+function isValidAuxSender(event, win, expectedHtmlFile) {
+    if (!win || win.isDestroyed() || !event?.sender || event.sender.id !== win.webContents.id) return false;
+    const frame = event.senderFrame;
+    if (!frame || frame !== win.webContents.mainFrame) return false;
+    return isRecorderAuxFileUrl(frame.url, expectedHtmlFile);
+}
+
 function openRegionSelector({ displayId = '' } = {}) {
     const { BrowserWindow, screen, ipcMain } = require('electron');
     if (activeRegionWin && !activeRegionWin.isDestroyed()) {
@@ -508,10 +548,11 @@ function openRegionSelector({ displayId = '' } = {}) {
             },
         });
         activeRegionWin = win;
+        hardenRecorderAuxWindow(win, 'recorder-region.html');
         win.setAlwaysOnTop(true, 'screen-saver');
 
         const onResult = (event, payload) => {
-            if (!win || win.isDestroyed() || event.sender.id !== win.webContents.id) return;
+            if (!isValidAuxSender(event, win, 'recorder-region.html')) return;
             if (!payload || payload.canceled) {
                 finish(null);
                 return;
@@ -595,6 +636,85 @@ function toggleZoomMode() {
     sendToMain('recorder:ui-event', { type: 'zoom-toggle', active: activeRecorderUi.zoomActive });
 }
 
+/** 屏幕正中央透明圆环倒计时浮窗（支持 Esc 取消，关闭后立即开录，绝不录进画面） */
+function runCountdownOverlay({ seconds = 3, displayId = '', label = '准备开始录制' } = {}) {
+    const secs = Math.max(0, Math.min(10, parseInt(seconds, 10) || 0));
+    if (secs <= 0 || process.env.VIDEOKIT_RECOVERY_SMOKE === '1') {
+        return Promise.resolve({ canceled: false });
+    }
+    const { BrowserWindow, screen, ipcMain } = require('electron');
+    if (activeCountdownWin && !activeCountdownWin.isDestroyed()) {
+        try { activeCountdownWin.close(); } catch { }
+        activeCountdownWin = null;
+    }
+
+    const displays = screen.getAllDisplays();
+    const targetDisplay = displays.find(d => String(d.id) === String(displayId)) || screen.getPrimaryDisplay();
+    const db = targetDisplay.bounds;
+    const winW = 280;
+    const winH = 280;
+    const winX = Math.round(db.x + (db.width - winW) / 2);
+    const winY = Math.round(db.y + (db.height - winH) / 2);
+
+    return new Promise((resolve) => {
+        let settled = false;
+        let safetyTimer = null;
+        const finish = (val) => {
+            if (settled) return;
+            settled = true;
+            if (safetyTimer) { clearTimeout(safetyTimer); safetyTimer = null; }
+            ipcMain.removeListener('recorder-ui:countdown-result', onResult);
+            if (activeCountdownWin && !activeCountdownWin.isDestroyed()) {
+                try { activeCountdownWin.close(); } catch { }
+            }
+            activeCountdownWin = null;
+            resolve(val);
+        };
+
+        const win = new BrowserWindow({
+            x: winX,
+            y: winY,
+            width: winW,
+            height: winH,
+            title: 'VideoToolbox-Countdown',
+            frame: false,
+            transparent: true,
+            alwaysOnTop: true,
+            skipTaskbar: true,
+            resizable: false,
+            movable: false,
+            fullscreenable: false,
+            hasShadow: false,
+            focusable: true,
+            webPreferences: {
+                preload: path.join(__dirname, '..', 'preload-recorder-ui.js'),
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: true,
+            },
+        });
+        activeCountdownWin = win;
+        hardenRecorderAuxWindow(win, 'recorder-countdown.html');
+        win.setAlwaysOnTop(true, 'screen-saver');
+        try { win.setContentProtection(true); } catch { }
+
+        const onResult = (event, payload) => {
+            if (!isValidAuxSender(event, win, 'recorder-countdown.html')) return;
+            finish({ canceled: !!payload?.canceled });
+        };
+
+        safetyTimer = setTimeout(() => finish({ canceled: false }), (secs + 3) * 1000);
+        ipcMain.on('recorder-ui:countdown-result', onResult);
+        win.on('closed', () => finish({ canceled: true }));
+        win.loadFile(path.join(__dirname, '..', '..', 'dist', 'recorder-countdown.html'), {
+            query: {
+                seconds: String(secs),
+                label: String(label || '准备开始录制').slice(0, 32),
+            },
+        }).catch(() => finish({ canceled: false }));
+    });
+}
+
 function startRecordingUi(options = {}, mainWebContents = null) {
     stopRecordingUi();
     const { BrowserWindow, screen, globalShortcut, ipcMain } = require('electron');
@@ -640,6 +760,7 @@ function startRecordingUi(options = {}, mainWebContents = null) {
                 sandbox: true,
             },
         });
+        hardenRecorderAuxWindow(overlayWin, 'recorder-overlay.html');
         if (!isSmoke) overlayWin.setAlwaysOnTop(true, 'screen-saver');
         overlayWin.setIgnoreMouseEvents(true, { forward: true });
         overlayWin.loadFile(path.join(__dirname, '..', '..', 'dist', 'recorder-overlay.html'), {
@@ -682,6 +803,7 @@ function startRecordingUi(options = {}, mainWebContents = null) {
             sandbox: true,
         },
     });
+    hardenRecorderAuxWindow(toolbarWin, 'recorder-toolbar.html');
     if (!isSmoke) toolbarWin.setAlwaysOnTop(true, 'screen-saver');
     // 关键：Windows 10/11 原生防录屏排除，浮动控制条本身不会出现在录制的视频中
     try { toolbarWin.setContentProtection(true); } catch { }
@@ -691,9 +813,8 @@ function startRecordingUi(options = {}, mainWebContents = null) {
 
     const onToolbarAction = (event, payload) => {
         if (!activeRecorderUi) return;
-        const senderId = event.sender.id;
-        const isToolbar = toolbarWin && !toolbarWin.isDestroyed() && senderId === toolbarWin.webContents.id;
-        const isOverlay = overlayWin && !overlayWin.isDestroyed() && senderId === overlayWin.webContents.id;
+        const isToolbar = isValidAuxSender(event, toolbarWin, 'recorder-toolbar.html');
+        const isOverlay = isValidAuxSender(event, overlayWin, 'recorder-overlay.html');
         if (!isToolbar && !isOverlay) return;
 
         const act = String(payload?.action || '');
@@ -714,14 +835,16 @@ function startRecordingUi(options = {}, mainWebContents = null) {
         } else if (act === 'draw-toggle') {
             setDrawMode(!activeRecorderUi.drawMode);
         } else if (act === 'draw-tool' && overlayWin && !overlayWin.isDestroyed()) {
-            overlayWin.webContents.send('recorder-ui:draw-cmd', payload);
+            const safeSub = ['clear', 'undo'].includes(payload?.sub) ? payload.sub : '';
+            if (safeSub) overlayWin.webContents.send('recorder-ui:draw-cmd', { sub: safeSub });
         }
     };
 
     ipcMain.on('recorder-ui:action', onToolbarAction);
 
-    // 60Hz 原生鼠标位置泵（直接送入主渲染合成画布，供区域跟随鼠标、F5 局部缩放、画内光标光环使用，零全屏透明窗重绘开销）
-    const cursorTimer = setInterval(() => {
+    // 仅在确实需要（跟随鼠标 / 光标光环 / F5 缩放）时才开启光标位置泵，零多余 IPC 损耗
+    const needCursorPump = !audioOnly && options.needCursorPump !== false;
+    const cursorTimer = needCursorPump ? setInterval(() => {
         if (!activeRecorderUi) return;
         try {
             const pt = screen.getCursorScreenPoint();
@@ -736,9 +859,9 @@ function startRecordingUi(options = {}, mainWebContents = null) {
                 displayHeight: db.height,
             });
         } catch { }
-    }, 16);
+    }, 16) : null;
 
-    const clockTimer = setInterval(syncToolbarState, 500);
+    const clockTimer = setInterval(syncToolbarState, 250);
 
     const registeredKeys = [];
     if (!audioOnly && options.enableF5Zoom !== false) {
@@ -775,6 +898,10 @@ function startRecordingUi(options = {}, mainWebContents = null) {
         pauseStartMs: 0,
     };
 
+    toolbarWin.webContents.once('did-finish-load', () => {
+        syncToolbarState();
+    });
+
     toolbarWin.on('closed', () => {
         if (activeRecorderUi && activeRecorderUi.toolbarWin === toolbarWin) {
             sendToMain('recorder:ui-event', { type: 'stop' });
@@ -786,7 +913,12 @@ function startRecordingUi(options = {}, mainWebContents = null) {
 
 function updateRecordingOverlayRegion(region) {
     if (!activeRecorderUi?.overlayWin || activeRecorderUi.overlayWin.isDestroyed()) return;
-    activeRecorderUi.overlayWin.webContents.send('recorder-ui:region-update', region);
+    activeRecorderUi.overlayWin.webContents.send('recorder-ui:region-update', {
+        x: Math.round(Number(region?.x) || 0),
+        y: Math.round(Number(region?.y) || 0),
+        width: Math.max(0, Math.round(Number(region?.width) || 0)),
+        height: Math.max(0, Math.round(Number(region?.height) || 0)),
+    });
 }
 
 function setRecordingPaused(paused) {
@@ -814,8 +946,8 @@ function stopRecordingUi() {
             ui.mainWebContents.setBackgroundThrottling(true);
         }
     } catch { }
-    try { clearInterval(ui.cursorTimer); } catch { }
-    try { clearInterval(ui.clockTimer); } catch { }
+    try { if (ui.cursorTimer) clearInterval(ui.cursorTimer); } catch { }
+    try { if (ui.clockTimer) clearInterval(ui.clockTimer); } catch { }
     try {
         const { globalShortcut, ipcMain } = require('electron');
         for (const k of ui.registeredKeys || []) {
@@ -841,10 +973,12 @@ module.exports = {
     listRecentRecordings,
     removeRecentRecording,
     openRegionSelector,
+    runCountdownOverlay,
     startRecordingUi,
     updateRecordingOverlayRegion,
     setRecordingPaused,
     stopRecordingUi,
     assertValidSessionId,
     getStagingDir,
+    isRecorderAuxFileUrl,
 };

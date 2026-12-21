@@ -49,10 +49,46 @@ app.on('web-contents-created', (_event, contents) => {
           engine: await window.electronAPI.apiCall('video/engine-info', {})
         }))()`);
         const isolatedAutosave = ui.autosave?.startsWith(process.env.VIDEOKIT_RECOVERY_DATA + path.sep);
-        if (process.env.VIDEOKIT_SMOKE_PANEL === 'compress' || process.env.VIDEOKIT_SMOKE_PANEL === 'tools' || process.env.VIDEOKIT_SMOKE_PANEL === 'recorder') {
+        if (process.env.VIDEOKIT_SMOKE_PANEL === 'player' || process.env.VIDEOKIT_SMOKE_PANEL === 'compress' || process.env.VIDEOKIT_SMOKE_PANEL === 'tools' || process.env.VIDEOKIT_SMOKE_PANEL === 'recorder') {
           const panel = JSON.stringify(process.env.VIDEOKIT_SMOKE_PANEL);
           await contents.executeJavaScript(`window.DownloaderPro && window.DownloaderPro.switchPanel && window.DownloaderPro.switchPanel(${panel})`);
           await new Promise(resolve => setTimeout(resolve, 600));
+           if (process.env.VIDEOKIT_SMOKE_PANEL === 'player') {
+             const enterCheck = await contents.executeJavaScript(`(async () => {
+               const p = document.getElementById('panel-player');
+               const v = document.getElementById('pl-video');
+               const btn = document.getElementById('pl-ctl-fs');
+               const st = window._vkdPlayer?.getState?.();
+               if (!(p && p.style.display !== 'none' && v && btn && st && typeof st.listCount === 'number')) {
+                 return { ok: false, reason: 'missing-elements' };
+               }
+               btn.click();
+               for (let i = 0; i < 20; i++) {
+                 await new Promise(r => setTimeout(r, 80));
+                 if (window._vkdPlayer?.isFullscreen?.()) break;
+               }
+               const entered = !!window._vkdPlayer?.isFullscreen?.();
+               const iconEntered = document.querySelector('#pl-ctl-fs use')?.getAttribute('href') || '';
+               return { entered, iconEntered };
+             })()`, true);
+             const exitCheck = await contents.executeJavaScript(`(async () => {
+               const btn = document.getElementById('pl-ctl-fs');
+               btn?.click();
+               for (let i = 0; i < 20; i++) {
+                 await new Promise(r => setTimeout(r, 80));
+                 if (!window._vkdPlayer?.isFullscreen?.()) break;
+               }
+               const exited = !window._vkdPlayer?.isFullscreen?.();
+               const iconExited = document.querySelector('#pl-ctl-fs use')?.getAttribute('href') || '';
+               return { exited, iconExited };
+             })()`, true);
+             const playerCheck = {
+               ok: !!(enterCheck?.entered && exitCheck?.exited && enterCheck?.iconEntered === '#ic-pl-fs-exit' && exitCheck?.iconExited === '#ic-pl-fs'),
+               ...enterCheck,
+               ...exitCheck,
+             };
+             if (!playerCheck.ok) throw new Error('Player fullscreen verification failed: ' + JSON.stringify(playerCheck));
+           }
         }
         if (process.env.VIDEOKIT_SMOKE_OPEN_SETTINGS === '1') {
           await contents.executeJavaScript('window.DownloaderPro && window.DownloaderPro.openSettings && window.DownloaderPro.openSettings()');
@@ -85,6 +121,29 @@ app.on('web-contents-created', (_event, contents) => {
             // 直接覆盖输出目录并测试默认勾选（含系统内录 + 光标光环 + F5/F6 + 最小化录制）
             const ctrl = window._vkdRecorderController;
             if (!ctrl) throw new Error('Missing _vkdRecorderController');
+            // 真机校验 PSOLA 变声引擎可在沙箱 + 严格 CSP 下加载并正常出声（离线渲染，无需麦克风）
+            const voiceEngine = await (async () => {
+              const sr = 48000;
+              const oc = new OfflineAudioContext(1, sr, sr);
+              await oc.audioWorklet.addModule('./voice-shifter-worklet.js');
+              const osc = oc.createOscillator();
+              osc.type = 'sawtooth';
+              osc.frequency.value = 140;
+              const g = oc.createGain();
+              g.gain.value = 0.2;
+              const node = new AudioWorkletNode(oc, 'voice-shifter-processor', {
+                numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+                parameterData: { pitchRatio: Math.pow(2, 5 / 12), formantRatio: 1.15, robotHz: 0 },
+              });
+              osc.connect(g); g.connect(node); node.connect(oc.destination);
+              osc.start();
+              const buf = await oc.startRendering();
+              const d = buf.getChannelData(0);
+              let s = 0, bad = 0;
+              for (let i = Math.floor(sr * 0.2); i < d.length; i++) { if (!Number.isFinite(d[i])) bad++; s += d[i] * d[i]; }
+              return { rms: Math.sqrt(s / (d.length - Math.floor(sr * 0.2))), bad };
+            })();
+            if (!(voiceEngine.rms > 0.01) || voiceEngine.bad) throw new Error('Voice engine render failed: ' + JSON.stringify(voiceEngine));
             ctrl.setOutputDir?.(outDir);
             await ctrl.startRecording();
             const stStart = ctrl.getState();
@@ -99,8 +158,15 @@ app.on('web-contents-created', (_event, contents) => {
             if (!stAfterStop.editorFile || stAfterStop.view !== 'editor') {
               throw new Error('Did not auto-enter quick editor after recording: ' + JSON.stringify(stAfterStop));
             }
-            // 在快编中加入马赛克打码 + 步骤圆标 ① + 中文标注，并分别导出高清 MP4、省流极小 MP4 与高清 GIF
+            // 在快编中测试剃刀分割 + 局部倍速 + 时间轴放大 + 马赛克/聚光灯/弧线箭头/气泡/键帽贴纸，并等待胶片与音频波形渲染
+            if (stAfterStop.editorDuration > 1.2) {
+              ctrl.splitAt(Math.min(stAfterStop.editorDuration * 0.5, stAfterStop.editorDuration - 0.3));
+              ctrl.setClipSpeedAt(1, 1.5);
+            }
+            ctrl.setTimelineZoom(1.5);
             ctrl.addTestEdits();
+            await new Promise(r => setTimeout(r, 1000));
+            const stEditor = ctrl.getState();
             ctrl.setExportMode('mp4');
             await ctrl.runExport();
             const exportedMp4 = ctrl.getState().lastExportPath;
@@ -113,6 +179,11 @@ app.on('web-contents-created', (_event, contents) => {
             return {
               ok: true,
               displayLabel,
+              voiceEngineRms: Number(voiceEngine.rms.toFixed(4)),
+              stageHeight: stEditor.stageHeight,
+              filmstripCount: stEditor.filmstripCount,
+              waveformCount: stEditor.waveformCount,
+              clipCount: stEditor.clipCount,
               recordedMp4: stAfterStop.editorFile,
               recordedDuration: stAfterStop.editorDuration,
               exportedMp4,
@@ -128,6 +199,15 @@ app.on('web-contents-created', (_event, contents) => {
             || !fs.existsSync(liveRecReport.exportedCompactMp4) || fs.statSync(liveRecReport.exportedCompactMp4).size < 2048
             || !fs.existsSync(liveRecReport.exportedGif) || fs.statSync(liveRecReport.exportedGif).size < 1024) {
             throw new Error('Live screen recording / quick-editor export verification failed: ' + JSON.stringify(liveRecReport));
+          }
+          if (process.env.VIDEOKIT_SMOKE_EDITOR_SCREENSHOT) {
+            await contents.executeJavaScript(`(async () => {
+              document.querySelectorAll('.vkd-toast').forEach(t => t.remove());
+              document.querySelector('[data-ins-tab="props"]')?.click();
+              await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            })()`);
+            await new Promise(r => setTimeout(r, 220));
+            fs.writeFileSync(process.env.VIDEOKIT_SMOKE_EDITOR_SCREENSHOT, (await contents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG());
           }
         }
         if (process.env.VIDEOKIT_RECOVERY_OFFSCREEN === '1') {

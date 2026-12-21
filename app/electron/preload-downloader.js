@@ -155,15 +155,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
 
     recorderAppendChunk: (sessionId, chunk) => ipcRenderer.invoke('recorder:append-chunk', sessionId, chunk),
+    recorderRunCountdown: (opts) => ipcRenderer.invoke('recorder:countdown', opts || {}),
     recorderStartUi: (opts) => ipcRenderer.invoke('recorder:start-ui', opts || {}),
     recorderUpdateOverlayRegion: (region) => ipcRenderer.send('recorder:update-overlay-region', region),
     recorderStopUi: () => ipcRenderer.invoke('recorder:stop-ui'),
     recorderSetPaused: (paused) => ipcRenderer.invoke('recorder:set-paused', !!paused).catch(() => {}),
     recorderMinimizeMain: () => ipcRenderer.invoke('recorder:window-minimize').catch(() => {}),
     recorderRestoreMain: () => ipcRenderer.invoke('recorder:window-restore').catch(() => {}),
+    recorderSetEditorWindowMode: (expanded) => ipcRenderer.invoke('recorder:set-editor-window-mode', !!expanded).catch(() => {}),
 
     setDownloaderBusy: (busy) => ipcRenderer.invoke('downloader:set-busy', !!busy).catch(() => {}),
     setTaskbarProgress: (progress, mode = 'normal') => ipcRenderer.invoke('downloader:set-progress', progress, mode).catch(() => {}),
+    setWindowFullscreen: (flag) => ipcRenderer.invoke('downloader:set-fullscreen', flag).catch(() => ({ ok: false, fullscreen: false })),
     trashFileWithConfirm: (filePath) => ipcRenderer.invoke('downloader:trash-file', filePath),
     trashFilesWithConfirm: (filePaths) => ipcRenderer.invoke('downloader:trash-files', filePaths),
     createDesktopShortcut: () => ipcRenderer.invoke('downloader:create-desktop-shortcut'),

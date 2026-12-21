@@ -15,7 +15,7 @@ module.exports = function installDownloaderMenu(getMainWindow = null) {
     const outputRoot = require('./services/outputRoot');
 
     const productName = edition.appName || '视频工具箱';
-    const currentVersion = String(edition.version || appUpdater.getAppUpdateInfo().currentVersion || '3.2.2').replace(/^v/i, '');
+    const currentVersion = String(edition.version || appUpdater.getAppUpdateInfo().currentVersion || '3.3.0').replace(/^v/i, '');
 
     function resolveMainWin() {
         try {
@@ -25,7 +25,7 @@ module.exports = function installDownloaderMenu(getMainWindow = null) {
             }
         } catch { }
         const all = BrowserWindow.getAllWindows().filter(w => w && !w.isDestroyed());
-        return all.find(w => !/^VideoToolbox-(?:Region|Overlay|Toolbar)$/i.test(w.getTitle() || '')) || all[0] || null;
+        return all.find(w => !/^VideoToolbox-(?:Region|Countdown|Overlay|Toolbar)$/i.test(w.getTitle() || '')) || all[0] || null;
     }
 
     function sendMenuAction(action, payload = {}) {
@@ -136,18 +136,23 @@ module.exports = function installDownloaderMenu(getMainWindow = null) {
                     click: () => sendMenuAction('switch-panel', { panel: 'download' }),
                 },
                 {
-                    label: '智能视频压缩（体积优先）',
+                    label: '在线播放（链接直接播放）',
                     accelerator: 'CmdOrCtrl+2',
+                    click: () => sendMenuAction('switch-panel', { panel: 'player' }),
+                },
+                {
+                    label: '智能视频压缩（体积优先）',
+                    accelerator: 'CmdOrCtrl+3',
                     click: () => sendMenuAction('switch-panel', { panel: 'compress' }),
                 },
                 {
                     label: '录屏快编工作室',
-                    accelerator: 'CmdOrCtrl+3',
+                    accelerator: 'CmdOrCtrl+4',
                     click: () => sendMenuAction('switch-panel', { panel: 'recorder' }),
                 },
                 {
                     label: '5 合 1 实用工具箱（专业模式）',
-                    accelerator: 'CmdOrCtrl+4',
+                    accelerator: 'CmdOrCtrl+5',
                     click: () => sendMenuAction('open-tools-pro'),
                 },
                 { type: 'separator' },

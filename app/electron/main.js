@@ -5,7 +5,7 @@
  * - 全局拒绝未授权敏感权限请求；local-media:// 仅服务媒体/图片/字幕/字体文件
  * - 由 tools/sync-videotoolbox-github.cjs 从正式版自动生成，IPC 行为与发布版一致
  */
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, protocol, session, Notification, Tray, Menu, nativeImage, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, screen, clipboard, protocol, session, Notification, Tray, Menu, nativeImage, powerSaveBlocker } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { Readable } = require('stream');
@@ -22,12 +22,18 @@ if (process.platform === 'win32') {
 }
 
 try {
-    protocol.registerSchemesAsPrivileged([{
-        scheme: 'local-media',
-        privileges: { secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
-    }]);
+    protocol.registerSchemesAsPrivileged([
+        {
+            scheme: 'local-media',
+            privileges: { secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
+        },
+        {
+            scheme: 'stream-media',
+            privileges: { secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
+        },
+    ]);
 } catch (e) {
-    console.warn('[Protocol] local-media privilege registration skipped:', e.message);
+    console.warn('[Protocol] local-media/stream-media privilege registration skipped:', e.message);
 }
 
 let mainWindow = null;
@@ -94,6 +100,17 @@ function registerDownloaderIpc() {
         }
     });
 
+    handleTrusted('downloader:set-fullscreen', (_event, flag) => {
+        try {
+            if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, fullscreen: false };
+            const next = typeof flag === 'boolean' ? flag : !mainWindow.isFullScreen();
+            mainWindow.setFullScreen(next);
+            return { ok: true, fullscreen: mainWindow.isFullScreen() };
+        } catch {
+            return { ok: false, fullscreen: false };
+        }
+    });
+
     handleTrusted('downloader:notify', (_event, opts = {}) => {
         try {
             if (!Notification.isSupported()) return { shown: false };
@@ -143,6 +160,7 @@ function registerDownloaderIpc() {
             (() => { try { return app.getPath('appData'); } catch { return ''; } })(),
             process.env.VIDEOKIT_RECOVERY_DATA || '',
             process.env.VIDEOKIT_DATA_DIR || '',
+            process.env.VIDEOKIT_CACHE_DIR || '',
         ].filter(Boolean);
         for (const root of sensitiveRoots) {
             try {
@@ -220,7 +238,7 @@ function registerDownloaderIpc() {
                 return;
             }
             const real = fs.realpathSync(path.resolve(dirPath));
-            if (isSensitiveAppPath(real) || !fs.statSync(real).isDirectory()) {
+            if (mp.isUncOrDevicePath(real) || isSensitiveAppPath(real) || !fs.statSync(real).isDirectory()) {
                 event.returnValue = [];
                 return;
             }
@@ -312,8 +330,8 @@ function registerDownloaderIpc() {
             if (lst.isSymbolicLink() || !lst.isFile()) return { trashed: false, error: '仅支持将单个普通媒体文件移入回收站' };
             const real = fs.realpathSync(resolved);
             const ext = path.extname(real).toLowerCase();
-            if (!DOWNLOADER_TRASH_MEDIA_EXTS.has(ext) || isSensitiveAppPath(real)) {
-                return { trashed: false, error: `出于安全策略，仅允许移入音视频媒体文件（拒绝: ${ext || '无后缀'}）` };
+            if (mp.isUncOrDevicePath(real) || !DOWNLOADER_TRASH_MEDIA_EXTS.has(ext) || isSensitiveAppPath(real)) {
+                return { trashed: false, error: `出于安全策略，仅允许移入本地音视频媒体文件（拒绝: ${ext || '无后缀'}）` };
             }
             const sizeMb = (lst.size / (1024 * 1024)).toFixed(1);
             const res = await dialog.showMessageBox(mainWindow, {
@@ -349,7 +367,7 @@ function registerDownloaderIpc() {
                     if (!lst.isSymbolicLink() && lst.isFile()) {
                         const real = fs.realpathSync(resolved);
                         const ext = path.extname(real).toLowerCase();
-                        if (DOWNLOADER_TRASH_MEDIA_EXTS.has(ext) && !isSensitiveAppPath(real)) {
+                        if (!mp.isUncOrDevicePath(real) && DOWNLOADER_TRASH_MEDIA_EXTS.has(ext) && !isSensitiveAppPath(real)) {
                             valid.push({ fp: real, raw: resolved, size: lst.size });
                             totalBytes += lst.size;
                         }
@@ -399,15 +417,26 @@ function registerDownloaderIpc() {
                 ? path.join(exeDir, 'VideoToolbox.ico')
                 : path.join(exeDir, 'VideoKit.ico');
             const iconPath = fs.existsSync(icoCandidate) ? icoCandidate : process.execPath;
-            const ok = shell.writeShortcutLink(shortcutPath, 'replace', {
+            try { fs.mkdirSync(desktopDir, { recursive: true }); } catch { }
+            const baseOpts = {
                 target: process.execPath,
                 cwd: exeDir,
-                description: '视频工具箱 · 高速视频下载与智能压缩',
+                description: '视频工具箱 · 视频下载、智能压缩与录屏快编',
                 icon: iconPath,
                 iconIndex: 0,
+            };
+            // 注意：'replace' 仅能覆盖已存在的快捷方式，首次创建必须使用 'create'（存在则覆盖）
+            let ok = shell.writeShortcutLink(shortcutPath, 'create', {
+                ...baseOpts,
                 ...(edition.isDownloader ? { appUserModelId: 'com.videotoolbox.downloader' } : {}),
             });
-            if (!ok) return { ok: false, error: '写入桌面快捷方式失败' };
+            if (!ok) {
+                // 兜底：部分精简系统不支持写入 AppUserModelID，去掉后重试
+                ok = shell.writeShortcutLink(shortcutPath, 'create', baseOpts);
+            }
+            if (!ok || !fs.existsSync(shortcutPath)) {
+                return { ok: false, error: `写入桌面快捷方式失败（目标：${shortcutPath}），请确认桌面目录可写或未被安全软件拦截` };
+            }
             return { ok: true, shortcutPath };
         } catch (err) {
             return { ok: false, error: err?.message || '创建快捷方式失败' };
@@ -472,19 +501,37 @@ function registerDownloaderIpc() {
         if (result.canceled || !result.filePath) {
             return { success: false, canceled: true };
         }
-        if (typeof options.content === 'string' || Buffer.isBuffer(options.content)) {
+        if (options.content !== undefined && options.content !== null) {
+            const mp = require('./services/mediaPaths');
+            if (mp.isUncOrDevicePath(result.filePath)) {
+                return { success: false, error: '出于安全策略，禁止保存到网络共享或设备路径' };
+            }
+            const resolvedSave = path.resolve(result.filePath);
+            if (mp.isUncOrDevicePath(resolvedSave)) {
+                return { success: false, error: '出于安全策略，禁止保存到网络共享或设备路径' };
+            }
             if (isDl) {
-                const saveExt = path.extname(result.filePath).toLowerCase().replace(/^\./, '');
-                if (saveExt && !DOWNLOADER_SAFE_SAVE_EXTS.has(saveExt)) {
-                    return { success: false, error: `出于安全策略，禁止保存该扩展名文件: .${saveExt}` };
+                const saveExt = path.extname(resolvedSave).toLowerCase().replace(/^\./, '');
+                if (!saveExt || !DOWNLOADER_SAFE_SAVE_EXTS.has(saveExt)) {
+                    return { success: false, error: `出于安全策略，禁止保存该扩展名文件: .${saveExt || '(无扩展名)'}` };
+                }
+                if (isSensitiveAppPath(resolvedSave)) {
+                    return { success: false, error: '出于安全策略，禁止覆盖应用内部数据目录文件' };
                 }
             }
-            await fs.promises.writeFile(result.filePath, options.content);
+            const dataToWrite = (typeof options.content === 'string' || Buffer.isBuffer(options.content))
+                ? options.content
+                : (options.content instanceof Uint8Array ? Buffer.from(options.content) : String(options.content));
+            await fs.promises.writeFile(resolvedSave, dataToWrite);
         }
         return { success: true, filePath: result.filePath };
     });
 
-    // 录屏快编：分片流式写盘、浮层/画板/热键生命周期与主窗最小化恢复
+    // 录屏快编：居中倒计时浮窗、分片流式写盘、浮层/画板/热键生命周期、编辑宽屏模式与主窗最小化恢复
+    let prevWindowBoundsBeforeEditor = null;
+    handleTrusted('recorder:countdown', async (_event, opts) => {
+        return await require('./services/screenRecorder').runCountdownOverlay(opts || {});
+    });
     handleTrusted('recorder:append-chunk', async (_event, sessionId, chunk) => {
         return await require('./services/screenRecorder').appendStagingChunk(sessionId, chunk);
     });
@@ -513,6 +560,28 @@ function registerDownloaderIpc() {
             mainWindow.show();
             mainWindow.focus();
         }
+        return { ok: true };
+    });
+    handleTrusted('recorder:set-editor-window-mode', (_event, expanded) => {
+        if (!mainWindow || mainWindow.isDestroyed() || process.env.VIDEOKIT_RECOVERY_SMOKE === '1') return { ok: true };
+        try {
+            if (expanded) {
+                if (!prevWindowBoundsBeforeEditor && !mainWindow.isMaximized()) {
+                    prevWindowBoundsBeforeEditor = mainWindow.getBounds();
+                }
+                if (!mainWindow.isMaximized()) {
+                    const wa = screen.getDisplayMatching(mainWindow.getBounds()).workArea;
+                    const targetW = Math.min(wa.width - 24, Math.max(1380, mainWindow.getBounds().width));
+                    const targetH = Math.min(wa.height - 24, Math.max(860, mainWindow.getBounds().height));
+                    const x = Math.round(wa.x + (wa.width - targetW) / 2);
+                    const y = Math.round(wa.y + (wa.height - targetH) / 2);
+                    mainWindow.setBounds({ x, y, width: targetW, height: targetH }, true);
+                }
+            } else if (prevWindowBoundsBeforeEditor && !mainWindow.isMaximized()) {
+                mainWindow.setBounds(prevWindowBoundsBeforeEditor, true);
+                prevWindowBoundsBeforeEditor = null;
+            }
+        } catch { }
         return { ok: true };
     });
 
@@ -598,7 +667,7 @@ app.on('second-instance', () => {
 
 app.whenReady().then(() => {
     try {
-        const RECORDER_ALLOWED_PERMS = new Set(['media', 'display-capture', 'audioCapture']);
+        const RECORDER_ALLOWED_PERMS = new Set(['media', 'display-capture', 'audioCapture', 'fullscreen']);
         const isTrustedMainOrWorker = (wc) => {
             if (!wc || wc.isDestroyed?.()) return false;
             if (isTrustedWebContents(wc)) return true;
@@ -625,6 +694,11 @@ app.whenReady().then(() => {
     protocol.handle('local-media', async (request) => {
         let resolved = request.url;
         try {
+            const reqOrigin = String(request.headers?.get ? (request.headers.get('origin') || '') : '').trim();
+            if (reqOrigin && reqOrigin !== 'null' && !/^file:\/\//i.test(reqOrigin) && !/^local-media:\/\//i.test(reqOrigin)
+                && !isTrustedRendererUrl(reqOrigin, { packaged: app.isPackaged, port: typeof DEV_SERVER_PORT !== 'undefined' ? DEV_SERVER_PORT : undefined })) {
+                return new Response('Access Denied', { status: 403 });
+            }
             const mediaPaths = require('./services/mediaPaths');
             const rawTarget = mediaPaths.toPath(request.url);
             if (mediaPaths.isUncOrDevicePath(rawTarget)) {
@@ -736,6 +810,11 @@ app.whenReady().then(() => {
         }
     });
 
+    // 受保护在线流媒体协议：仅转发主进程已解析的随机 Token 会话，绝不暴露 Cookie/签名 URL，不开放本地端口
+    protocol.handle('stream-media', async (request) => {
+        return await require('./services/streamPlayer').handleStreamRequest(request);
+    });
+
     setupFFmpegPath();
     require('./downloader-menu.cjs')(() => mainWindow);
     require('./services/binaryWarmup').start(log);
@@ -746,6 +825,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
     try { require('./services/screenRecorder').stopRecordingUi(); } catch { }
+    try { require('./services/streamPlayer').closeAllSessions(); } catch { }
 });
 
 app.on('window-all-closed', () => {

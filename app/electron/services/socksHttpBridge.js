@@ -268,5 +268,6 @@ function createSocksHttpBridge(socksUrl, options = {}) {
 
 module.exports = {
     parseSocks5Url,
+    openSocks5Tunnel,
     createSocksHttpBridge,
 };

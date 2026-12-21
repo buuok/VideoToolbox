@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob: local-media:; media-src 'self' local-media: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob: local-media:; media-src 'self' local-media: stream-media: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
   <title>视频工具箱</title>
   <link rel="icon" type="image/svg+xml" href="./app-icon.svg">
   <link rel="stylesheet" href="./downloader.css">
@@ -119,6 +119,19 @@
     <symbol id="ic-book-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
       <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
     </symbol>
+    <symbol id="ic-play-circle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9.5"/><polygon points="10 8.2 16.5 12 10 15.8 10 8.2" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="ic-pl-play" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 5 19 12 7 19 7 5"/></symbol>
+    <symbol id="ic-pl-pause" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4.2" height="14" rx="1"/><rect x="13.8" y="5" width="4.2" height="14" rx="1"/></symbol>
+    <symbol id="ic-pl-prev" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="6" width="2.5" height="12" rx="1"/><polygon points="18 6 9 12 18 18 18 6"/></symbol>
+    <symbol id="ic-pl-next" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 6 15 12 6 18 6 6"/><rect x="16.5" y="6" width="2.5" height="12" rx="1"/></symbol>
+    <symbol id="ic-pl-vol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.5a9.5 9.5 0 0 1 0 13"/></symbol>
+    <symbol id="ic-pl-mute" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></symbol>
+    <symbol id="ic-pl-pip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="15" rx="2"/><rect x="12" y="11" width="7.5" height="5.5" rx="1" fill="currentColor"/></symbol>
+    <symbol id="ic-pl-theater" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="15" rx="2"/><line x1="15.5" y1="4.5" x2="15.5" y2="19.5"/></symbol>
+    <symbol id="ic-pl-fs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></symbol>
+    <symbol id="ic-pl-fs-exit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></symbol>
     <!-- 三大平台官方风格彩色品牌标 -->
     <symbol id="ic-brand-youtube" viewBox="0 0 24 24">
       <rect x="1.5" y="4.5" width="21" height="15" rx="4.2" fill="#FF0033"/>
@@ -164,13 +177,16 @@
         </div>
         <div>
           <div class="vkd-brand-name">视频工具箱</div>
-          <div class="vkd-brand-sub">高速视频下载 · 智能压缩 · 录屏快编</div>
+          <div class="vkd-brand-sub">下载 · 播放 · 压缩 · 录屏</div>
         </div>
       </div>
 
       <!-- 顶部一体化主切换 -->
       <nav class="vkd-main-nav" aria-label="主功能切换">
         <button class="vkd-nav-btn active" id="nav-download" data-panel="download"><svg class="vkd-ic"><use href="#ic-download"/></svg><span>视频下载</span></button>
+        <button class="vkd-nav-btn" id="nav-player" data-panel="player">
+          <svg class="vkd-ic"><use href="#ic-play-circle"/></svg><span>在线播放</span> <span id="pl-nav-badge" class="vkd-badge" style="display:none;">0</span>
+        </button>
         <button class="vkd-nav-btn" id="nav-compress" data-panel="compress">
           <svg class="vkd-ic"><use href="#ic-compress"/></svg><span>智能压缩</span> <span id="cmp-nav-badge" class="vkd-badge" style="display:none;">0</span>
         </button>
@@ -223,6 +239,7 @@
       <div id="dl-clip-banner" class="vkd-clip-banner" style="display:none;">
         <span class="vkd-clip-text" id="dl-clip-url"></span>
         <div class="vkd-clip-actions">
+          <button id="dl-clip-play" class="vkd-btn vkd-btn-secondary vkd-btn-xs">▶ 直接播放</button>
           <button id="dl-clip-analyze" class="vkd-btn vkd-btn-secondary vkd-btn-xs">🔍 解析</button>
           <button id="dl-clip-instant" class="vkd-btn vkd-btn-primary vkd-btn-xs">⚡ 极速下载</button>
           <button id="dl-clip-dismiss" class="vkd-icon-btn" style="width:24px;height:24px;" title="忽略">✕</button>
@@ -349,7 +366,7 @@
                   <option value="8">同时 8 个</option>
                 </select>
               </label>
-              <label class="vkd-inline-label" title="单个视频的多线程并发连接数（直链自动启用 16 线程 aria2c 满血加速，分片流走多线程分片）">
+              <label class="vkd-inline-label" title="单个视频的多线程并发连接数（Facebook / Instagram 等直链自动启用 16 线程 aria2c 加速；YouTube 自动改用实测更快的单连接高速直连）">
                 <span>线程</span>
                 <select id="dl-threads" class="vkd-select vkd-select-sm">
                   <option value="1">1 线程</option>
@@ -367,7 +384,7 @@
                 <input type="checkbox" id="dl-section-toggle">
                 <span>✂️ 片段截取</span>
               </label>
-              <label class="vkd-check-label" id="dl-aria2-label" title="默认已启用内置 aria2c 16 线程极限直链加速（含 64MB 内存缓冲与防拖尾，支持直连/HTTP/SOCKS5，不兼容自动回退原生加速）">
+              <label class="vkd-check-label" id="dl-aria2-label" title="对 Facebook / Instagram 等直链启用内置 aria2c 16 线程加速（不兼容自动回退原生加速）。YouTube 会限制多线程连接速度，软件已自动改用更快的单连接高速直连">
                 <input type="checkbox" id="dl-use-aria2" checked>
                 <span>🚀 aria2c 16线程</span>
               </label>
@@ -475,6 +492,163 @@
             </div>
           </div>
         </div>
+      </section>
+    </main>
+
+    <!-- 主内容区：在线流媒体播放器（YouTube / Facebook / Instagram 链接直放） -->
+    <main id="panel-player" class="vkd-main vkd-player-main" style="display:none;">
+      <!-- 顶部粘贴链接即播输入栏 -->
+      <section class="vkd-player-addbar">
+        <div class="vkd-player-add-row">
+          <input type="text" id="pl-url-input" class="vkd-player-url-input" spellcheck="false"
+            placeholder="粘贴 YouTube（含 Shorts / 播放列表）、Facebook 或 Instagram 链接，按 Enter 直接播放（支持多条批量粘贴）">
+          <button id="pl-btn-paste-play" class="vkd-btn vkd-btn-secondary vkd-btn-sm" title="读取剪贴板链接并立即播放"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-clipboard"/></svg><span>粘贴即播</span></button>
+          <button id="pl-btn-play-now" class="vkd-btn vkd-btn-primary vkd-btn-sm" title="解析链接并立即播放"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-play-circle"/></svg><span>直接播放</span></button>
+          <button id="pl-btn-add-list" class="vkd-btn vkd-btn-secondary vkd-btn-sm" title="仅加入右侧播放列表，不打断当前播放">＋ 加入列表</button>
+        </div>
+      </section>
+
+      <!-- 影院主舞台 + 右侧播放列表 -->
+      <section id="pl-workspace" class="vkd-player-workspace">
+        <div class="vkd-player-stage-col">
+          <div id="pl-stage" class="vkd-player-stage" tabindex="0">
+            <video id="pl-video" class="vkd-player-video" playsinline preload="metadata"></video>
+            <audio id="pl-audio" preload="metadata" style="display:none;"></audio>
+
+            <!-- 空状态引导遮罩 -->
+            <div id="pl-empty-overlay" class="vkd-player-overlay vkd-player-empty-overlay">
+              <div class="vkd-player-brand-row">
+                <svg class="vkd-player-brand-ic"><use href="#ic-brand-youtube"/></svg>
+                <svg class="vkd-player-brand-ic"><use href="#ic-brand-facebook"/></svg>
+                <svg class="vkd-player-brand-ic"><use href="#ic-brand-instagram"/></svg>
+              </div>
+              <div class="vkd-player-empty-title">粘贴 YouTube / Facebook / Instagram 链接即可直接播放</div>
+              <div class="vkd-player-empty-sub">免先下载 · 支持最高 1080p/4K 高清直放 · 秒拖进度条 · 播放列表连播 · 画中画与倍速 · 随时一键转下载</div>
+              <div class="vkd-player-empty-actions">
+                <button id="pl-empty-paste-btn" class="vkd-btn vkd-btn-primary vkd-btn-sm"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-clipboard"/></svg><span>粘贴剪贴板链接立即播放</span></button>
+              </div>
+            </div>
+
+            <!-- 解析/缓冲状态遮罩 -->
+            <div id="pl-loading-overlay" class="vkd-player-overlay vkd-player-loading-overlay" style="display:none;">
+              <div class="vkd-player-spinner"></div>
+              <div id="pl-loading-text" class="vkd-player-loading-text">正在解析高清视频流…</div>
+            </div>
+
+            <!-- 错误恢复遮罩 -->
+            <div id="pl-error-overlay" class="vkd-player-overlay vkd-player-error-overlay" style="display:none;">
+              <div class="vkd-player-err-icon">⚠️</div>
+              <div id="pl-error-text" class="vkd-player-err-text">视频流加载失败</div>
+              <div class="vkd-player-err-actions">
+                <button id="pl-err-retry" class="vkd-btn vkd-btn-primary vkd-btn-sm">🔄 重试播放</button>
+                <button id="pl-err-login" class="vkd-btn vkd-btn-secondary vkd-btn-sm" style="display:none;">🔑 一键登录</button>
+                <button id="pl-err-proxy" class="vkd-btn vkd-btn-secondary vkd-btn-sm" style="display:none;">🌐 检查代理</button>
+              </div>
+            </div>
+
+            <!-- 影院级高清软字幕渲染层（全屏/宽屏/倍速/秒拖全同步，自动避让底部控制栏） -->
+            <div id="pl-sub-overlay" class="vkd-player-sub-overlay" style="display:none;">
+              <span id="pl-sub-text" class="vkd-player-sub-box"></span>
+            </div>
+
+            <!-- 屏幕中央快捷反馈 OSD -->
+            <div id="pl-osd" class="vkd-player-osd" style="display:none;"></div>
+
+            <!-- 章节快速跳转弹层 -->
+            <div id="pl-chapters-popover" class="vkd-player-chapters-pop" style="display:none;">
+              <div class="vkd-player-chapters-head">
+                <span>📑 章节跳转</span>
+                <button id="pl-chapters-close" class="vkd-icon-btn" style="width:22px;height:22px;">✕</button>
+              </div>
+              <div id="pl-chapters-list" class="vkd-player-chapters-list"></div>
+            </div>
+
+            <!-- 底部影院级控制栏 -->
+            <div id="pl-controls" class="vkd-player-controls">
+              <div id="pl-progress-wrap" class="vkd-player-progress-wrap" title="拖动或点击跳转进度">
+                <div class="vkd-player-progress-track">
+                  <div id="pl-buf-bar" class="vkd-player-buf-bar"></div>
+                  <div id="pl-played-bar" class="vkd-player-played-bar"></div>
+                  <div id="pl-chapter-ticks" class="vkd-player-chapter-ticks"></div>
+                  <div id="pl-scrub-thumb" class="vkd-player-scrub-thumb"></div>
+                </div>
+                <div id="pl-hover-tip" class="vkd-player-hover-tip" style="display:none;">00:00</div>
+              </div>
+
+              <div class="vkd-player-ctl-row">
+                <div class="vkd-player-ctl-left">
+                  <button id="pl-ctl-prev" class="vkd-pl-ctl-btn" title="上一条 (P)"><svg class="vkd-ic"><use href="#ic-pl-prev"/></svg></button>
+                  <button id="pl-ctl-play" class="vkd-pl-ctl-btn vkd-pl-ctl-play" title="播放 / 暂停 (空格)"><svg class="vkd-ic"><use href="#ic-pl-play"/></svg></button>
+                  <button id="pl-ctl-next" class="vkd-pl-ctl-btn" title="下一条 (N)"><svg class="vkd-ic"><use href="#ic-pl-next"/></svg></button>
+                  <button id="pl-ctl-mute" class="vkd-pl-ctl-btn" title="静音 (M)"><svg class="vkd-ic"><use href="#ic-pl-vol"/></svg></button>
+                  <input id="pl-ctl-vol" class="vkd-pl-vol-slider" type="range" min="0" max="1" step="0.02" value="0.85" title="音量 (↑/↓)">
+                  <span id="pl-ctl-time" class="vkd-pl-time">0:00 / 0:00</span>
+                  <button id="pl-ctl-chapter" class="vkd-pl-chapter-pill" style="display:none;" title="点击展开章节列表">📑 章节</button>
+                </div>
+
+                <div class="vkd-player-ctl-right">
+                  <select id="pl-ctl-quality" class="vkd-pl-mini-sel" title="切换清晰度" style="display:none;">
+                    <option value="auto">自动</option>
+                  </select>
+                  <select id="pl-ctl-audio" class="vkd-pl-mini-sel" title="切换音轨语言" style="display:none;"></select>
+                  <select id="pl-ctl-sub" class="vkd-pl-mini-sel" title="开启或关闭字幕" style="display:none;">
+                    <option value="">字幕: 关</option>
+                  </select>
+                  <select id="pl-ctl-speed" class="vkd-pl-mini-sel" title="倍速播放 ([ / ])">
+                    <option value="0.5">0.5×</option>
+                    <option value="0.75">0.75×</option>
+                    <option value="1" selected>1.0×</option>
+                    <option value="1.25">1.25×</option>
+                    <option value="1.5">1.5×</option>
+                    <option value="2">2.0×</option>
+                  </select>
+                  <button id="pl-ctl-loop" class="vkd-pl-ctl-btn" title="播放模式：顺序连播（点击切换列表/单曲循环）"><svg class="vkd-ic"><use href="#ic-repeat"/></svg></button>
+                  <button id="pl-ctl-pip" class="vkd-pl-ctl-btn" title="画中画小窗悬浮播放"><svg class="vkd-ic"><use href="#ic-pl-pip"/></svg></button>
+                  <button id="pl-ctl-theater" class="vkd-pl-ctl-btn" title="宽屏影院模式（收起/展开右侧列表）"><svg class="vkd-ic"><use href="#ic-pl-theater"/></svg></button>
+                  <button id="pl-ctl-fs" class="vkd-pl-ctl-btn" title="全屏播放 (F)"><svg class="vkd-ic"><use href="#ic-pl-fs"/></svg></button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 当前视频信息与一键联动条 -->
+          <div class="vkd-player-info-bar">
+            <div class="vkd-player-info-left">
+              <span id="pl-info-platform" class="vkd-chip" style="display:none;"></span>
+              <div class="vkd-player-info-titles">
+                <div id="pl-info-title" class="vkd-player-info-title">尚未播放视频</div>
+                <div id="pl-info-sub" class="vkd-player-info-sub">支持 YouTube / Facebook / Instagram 链接直放，也可以把本地视频拖进来播放</div>
+              </div>
+            </div>
+            <div class="vkd-player-info-actions">
+              <button id="pl-act-refresh" class="vkd-btn vkd-btn-ghost vkd-btn-xs" disabled title="重新解析最新流地址并保持当前进度续播"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-refresh"/></svg><span>刷新流</span></button>
+              <button id="pl-act-copy" class="vkd-btn vkd-btn-ghost vkd-btn-xs" disabled title="复制当前视频原链接"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-link"/></svg><span>复制链接</span></button>
+              <button id="pl-act-download" class="vkd-btn vkd-btn-primary vkd-btn-xs" disabled title="把当前视频直接送入「视频下载」队列开下（复用已解析流）"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-download"/></svg><span>下载此视频</span></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右侧播放列表栏 -->
+        <aside id="pl-sidebar" class="vkd-player-sidebar">
+          <div class="vkd-player-side-head">
+            <div class="vkd-player-side-title">
+              <span>播放列表</span>
+              <span id="pl-list-count" class="vkd-badge">0</span>
+            </div>
+            <div class="vkd-player-side-actions">
+              <button id="pl-list-download-all" class="vkd-btn vkd-btn-secondary vkd-btn-xs" disabled title="将列表中的全部在线链接加入下载队列"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-download"/></svg><span>全部下载</span></button>
+              <button id="pl-list-clear" class="vkd-icon-btn" style="width:26px;height:26px;" title="清空播放列表"><svg class="vkd-ic vkd-ic-sm"><use href="#ic-trash"/></svg></button>
+            </div>
+          </div>
+          <div class="vkd-player-side-body">
+            <div id="pl-playlist-items" class="vkd-player-list"></div>
+            <div id="pl-playlist-empty" class="vkd-player-list-empty">
+              <div style="font-size:22px;opacity:.65;">🎬</div>
+              <div style="font-weight:600;color:var(--text-secondary);">列表还是空的</div>
+              <div class="vkd-muted" style="font-size:11.5px;text-align:center;">在上方粘贴链接或把 YouTube / FB / IG 网址直接拖进窗口，播完自动连播下一条</div>
+            </div>
+          </div>
+        </aside>
       </section>
     </main>
 
@@ -908,6 +1082,42 @@
                   <select id="rec-mic-device" class="vkd-select vkd-select-sm" style="max-width:210px;display:none;"></select>
                 </div>
 
+                <!-- 实时本地变声保护（专业级 PSOLA 引擎，音高与音色独立，原声绝不写入录屏文件） -->
+                <div class="vkd-setting-row" style="flex-wrap:wrap;gap:8px;padding:7px 10px;border-radius:8px;background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.28);">
+                  <label class="vkd-inline-label">
+                    <span>🎭 实时变声</span>
+                    <select id="rec-voice-preset" class="vkd-select vkd-select-sm">
+                      <option value="none" selected>原声（不变声）</option>
+                      <option value="mature_male">👨 成熟男声（沉稳自然）</option>
+                      <option value="young_male">🧑 青年男声（清爽明亮）</option>
+                      <option value="gentle_female">👩 温柔女声（柔和自然）</option>
+                      <option value="sweet_girl">👧 甜美少女（清亮偏高）</option>
+                      <option value="robot">🤖 机器人（单调电子音）</option>
+                      <option value="custom">🎛 自定义音高与音色…</option>
+                    </select>
+                  </label>
+                  <label class="vkd-inline-label" id="rec-voice-origin-wrap" style="display:none;" title="选择您本人的声音，软件会自动匹配最自然的变声参数">
+                    <span>我的原声</span>
+                    <select id="rec-voice-origin" class="vkd-select vkd-select-sm">
+                      <option value="male" selected>男声</option>
+                      <option value="female">女声</option>
+                    </select>
+                  </label>
+                  <div id="rec-voice-custom-wrap" class="vkd-setting-row" style="display:none;gap:6px;flex-wrap:wrap;">
+                    <span class="vkd-muted">音高</span>
+                    <input type="range" id="rec-voice-semitones" min="-12" max="12" step="0.5" value="0" style="width:86px;">
+                    <span id="rec-voice-semi-val" class="vkd-muted" style="min-width:46px;font-variant-numeric:tabular-nums;">0 半音</span>
+                    <span class="vkd-muted">音色</span>
+                    <input type="range" id="rec-voice-formant" min="-25" max="35" step="1" value="0" style="width:86px;" title="向左更厚重（男性化），向右更清亮（女性化）">
+                    <span id="rec-voice-formant-val" class="vkd-muted" style="min-width:60px;">原音色</span>
+                  </div>
+                  <select id="rec-voice-target" class="vkd-select vkd-select-sm" style="display:none;" title="选择变声作用的音轨">
+                    <option value="mic" selected>仅变麦克风</option>
+                    <option value="both">麦克风+系统音</option>
+                  </select>
+                  <button type="button" id="rec-voice-preview-btn" class="vkd-btn vkd-btn-secondary vkd-btn-xs" style="display:none;" title="对着麦克风说一句话，实时回放3秒变声效果">🎧 试听3秒</button>
+                </div>
+
                 <div class="vkd-setting-row" id="rec-video-effects-row" style="flex-wrap:wrap;gap:10px;">
                   <label class="vkd-check-label">
                     <input type="checkbox" id="rec-webcam-enable">
@@ -1018,185 +1228,526 @@
           </section>
         </div>
 
-        <!-- 子视图 B：录后内置快编工作室 -->
-        <div id="rec-sub-editor" class="vkd-rec-view" style="display:none;">
+        <!-- 子视图 B：商业级 NLE 录后快编工作室 -->
+        <div id="rec-sub-editor" class="vkd-rec-view vkd-ed-view" style="display:none;">
           <!-- 空态提示 -->
           <div id="ed-empty-state" class="vkd-rec-card vkd-ed-empty">
-            <div style="font-size:32px;margin-bottom:8px;">✂️</div>
-            <div style="font-size:15px;font-weight:700;margin-bottom:6px;">录后快编工作室</div>
-            <div class="vkd-muted" style="margin-bottom:14px;">录制结束后会自动进入这里；你也可以直接拖入或选择任意本地 MP4 / MKV / MOV / WEBM 视频进行多段剪辑、隐私打码、画面标注、局部放大、加片头与转高清 GIF。</div>
-            <button id="ed-btn-pick-empty" class="vkd-btn vkd-btn-primary">📂 选择本地视频开始快编</button>
+            <div class="vkd-ed-empty-icon">
+              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9l5 3-5 3V9z"/></svg>
+            </div>
+            <div style="font-size:16px;font-weight:700;margin-bottom:6px;">专业级录后快编工作室</div>
+            <div class="vkd-muted" style="margin-bottom:16px;max-width:520px;line-height:1.65;">录制结束后自动满屏进入；也可拖入任意本地 MP4 / MKV / MOV / WEBM 视频。支持胶片时间轴、画面裁剪、实时马赛克/模糊、聚光灯聚焦、变速与配乐混音、矢量标注、步骤序号、片头标题页与高清 GIF 导出。</div>
+            <button id="ed-btn-pick-empty" class="vkd-btn vkd-btn-primary">打开本地视频开始快编</button>
           </div>
 
-          <!-- 编辑主界面 -->
-          <div id="ed-workspace" style="display:none;">
-            <!-- 文件信息条 -->
-            <div class="vkd-ed-filebar">
-              <div class="vkd-setting-row" style="min-width:0;">
-                <strong id="ed-file-name" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:360px;">未加载视频</strong>
-                <span id="ed-file-meta" class="vkd-muted"></span>
+          <!-- 四区专业 NLE 工作台 -->
+          <div id="ed-workspace" class="vkd-nle-shell" style="display:none;">
+            <!-- 顶栏：片名 + 撤销重做 + 截图/全屏 + 导出 -->
+            <div class="vkd-nle-topbar">
+              <div class="vkd-nle-filemeta">
+                <span class="vkd-nle-badge">快编</span>
+                <strong id="ed-file-name" class="vkd-nle-filename">未加载视频</strong>
+                <span id="ed-file-meta" class="vkd-nle-filespec"></span>
               </div>
-              <div class="vkd-setting-row">
-                <button id="ed-btn-change-video" class="vkd-btn vkd-btn-secondary vkd-btn-xs">📂 换视频</button>
-                <button id="ed-btn-undo" class="vkd-btn vkd-btn-ghost vkd-btn-xs" title="撤销上一步添加">↶ 撤销</button>
-                <button id="ed-btn-reset-all" class="vkd-btn vkd-btn-ghost vkd-btn-xs">🗑 清空编辑</button>
+              <div class="vkd-nle-topactions">
+                <button type="button" id="ed-btn-change-video" class="vkd-btn vkd-btn-ghost vkd-btn-xs">换视频</button>
+                <span class="vkd-nle-sep"></span>
+                <button type="button" id="ed-btn-undo" class="vkd-nle-iconbtn" title="撤销 (Ctrl+Z)">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 1 1 0 12h-3"/></svg>
+                  <span>撤销</span>
+                </button>
+                <button type="button" id="ed-btn-redo" class="vkd-nle-iconbtn" title="重做 (Ctrl+Y)">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 1 0 0 12h3"/></svg>
+                  <span>重做</span>
+                </button>
+                <button type="button" id="ed-btn-snapshot" class="vkd-nle-iconbtn" title="保存当前画面为高清 PNG 截图">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                  <span>截图</span>
+                </button>
+                <button type="button" id="ed-btn-reset-all" class="vkd-nle-iconbtn" title="清空所有编辑（可撤销）">清空</button>
+                <button type="button" id="ed-btn-fullscreen" class="vkd-nle-iconbtn" title="切换全屏沉浸编辑 (F11)">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                  <span>全屏</span>
+                </button>
+                <button type="button" id="ed-btn-top-export" class="vkd-btn vkd-btn-primary vkd-btn-xs" style="padding:5px 14px;font-weight:700;">⚡ 导出</button>
               </div>
             </div>
 
-            <!-- 标注与特效工具条 -->
-            <div class="vkd-ed-ribbon" id="ed-tool-ribbon">
-              <button type="button" class="vkd-ed-tool active" data-ed-tool="select" title="点击选中、拖动调整位置">↖ 选择</button>
-              <button type="button" class="vkd-ed-tool" data-ed-tool="blur" title="在画面拖框打高斯模糊或马赛克">🫧 模糊打码</button>
-              <button type="button" class="vkd-ed-tool" data-ed-tool="zoom" title="在画面点击焦点添加局部平滑放大段">🔍 局部缩放</button>
-              <button type="button" class="vkd-ed-tool" data-ed-tool="text" title="在画面点击插入文字说明气泡">📝 文字</button>
-              <button type="button" class="vkd-ed-tool" data-ed-tool="arrow" title="在画面拖拽绘制指示箭头">↗ 箭头</button>
-              <button type="button" class="vkd-ed-tool" data-ed-tool="rect" title="在画面拖拽绘制矩形框">▭ 方框</button>
-              <button type="button" class="vkd-ed-tool" data-ed-tool="ellipse" title="在画面拖拽绘制椭圆圈">⭕ 椭圆</button>
-              <button type="button" class="vkd-ed-tool" data-ed-tool="highlight" title="在画面拖拽绘制半透明荧光高亮条">🖍 高亮</button>
-              <button type="button" class="vkd-ed-tool" data-ed-tool="step" title="点击画面自动生成递增步骤编号 ① ② ③">① 步骤序号</button>
-              <button type="button" class="vkd-ed-tool" data-ed-tool="watermark" title="一键添加全片角标水印">🏷 水印</button>
-              <button type="button" class="vkd-ed-tool" id="ed-btn-title-toggle" title="为视频片头或片尾插入自定义标题页">🎞 标题页</button>
-            </div>
-
-            <!-- 工具/选中项属性条 -->
-            <div class="vkd-ed-propbar" id="ed-propbar">
-              <span id="ed-prop-label" class="vkd-muted">当前：选择模式（选上方工具在视频画面拖拽添加，点中时间轴块可调时间与删除）</span>
-              <div id="ed-prop-controls" class="vkd-setting-row" style="flex-wrap:wrap;gap:8px;">
-                <label class="vkd-inline-label" id="ed-prop-color-wrap">
-                  <span>颜色</span>
-                  <input type="color" id="ed-prop-color" value="#ef4444" style="width:26px;height:22px;border:none;background:none;cursor:pointer;">
-                </label>
-                <label class="vkd-inline-label" id="ed-prop-text-wrap" style="display:none;">
+            <!-- 中部三栏：左工具轨 + 中央超大画布 + 右检视器 -->
+            <div class="vkd-nle-mid">
+              <!-- 左侧双列紧凑专业工具轨（单击用完自动回选择，双击可锁定连续绘制 📌） -->
+              <nav class="vkd-nle-rail" id="ed-tool-ribbon" aria-label="编辑工具">
+                <button type="button" class="vkd-rail-btn active" data-ed-tool="select" title="选择 / 移动 / 8点缩放 (V)">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l7 17 2.5-7.5L21 11 4 4z"/></svg>
+                  <span>选择</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="crop" title="比例裁切画面多余边框/任务栏 (X)">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>
+                  <span>裁剪</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="blur" title="实时高斯模糊 / 马赛克隐私打码 (B，双击锁定连续绘制)">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+                  <span>打码</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="spotlight" title="聚光灯高亮聚焦（柔和暗化周围区域）">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
+                  <span>聚光灯</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="zoom" title="可视化局部放大取景框 (Z)">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/><path d="M11 8v6M8 11h6"/></svg>
+                  <span>放大镜</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="arrow" title="流线型锥形箭头（拖中点可掰弯成弧线箭头，A）">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19Q11 11 19 5"/><polyline points="11 5 19 5 19 13"/></svg>
+                  <span>箭头</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="callout" title="带可拖拽指向尾巴的气泡说明框">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                  <span>气泡</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="text" title="在画面点击处直接原地输入文字 (T)">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3"/><path d="M12 4v16"/><path d="M9 20h6"/></svg>
                   <span>文字</span>
-                  <input type="text" id="ed-prop-text" class="vkd-input" style="width:160px;padding:3px 8px;" value="重点说明">
-                </label>
-                <label class="vkd-inline-label" id="ed-prop-size-wrap" style="display:none;">
-                  <span>字号</span>
-                  <input type="number" id="ed-prop-fontsize" class="vkd-input" min="14" max="72" value="28" style="width:58px;padding:3px 6px;">
-                </label>
-                <label class="vkd-inline-label" id="ed-prop-blur-wrap" style="display:none;">
-                  <span>样式</span>
-                  <select id="ed-prop-blur-style" class="vkd-select vkd-select-sm">
-                    <option value="blur" selected>高斯模糊</option>
-                    <option value="mosaic">像素马赛克</option>
-                  </select>
-                  <input type="range" id="ed-prop-blur-strength" min="15" max="100" value="60" style="width:70px;">
-                </label>
-                <label class="vkd-inline-label" id="ed-prop-zoom-wrap" style="display:none;">
-                  <span>倍率</span>
-                  <input type="range" id="ed-prop-zoom-scale" min="1.2" max="2.8" step="0.1" value="1.8" style="width:76px;">
-                  <span id="ed-prop-zoom-val" class="vkd-muted">1.8x</span>
-                </label>
-                <div id="ed-prop-time-wrap" class="vkd-setting-row" style="display:none;gap:6px;">
-                  <span class="vkd-muted">时段</span>
-                  <input type="number" id="ed-prop-start" class="vkd-input" step="0.1" min="0" style="width:66px;padding:3px 6px;">
-                  <span>~</span>
-                  <input type="number" id="ed-prop-end" class="vkd-input" step="0.1" min="0" style="width:66px;padding:3px 6px;">
-                  <button id="ed-prop-full-dur" class="vkd-btn vkd-btn-ghost vkd-btn-xs">全片</button>
-                  <button id="ed-prop-delete" class="vkd-btn vkd-btn-danger vkd-btn-xs">删除此项</button>
-                </div>
-              </div>
-            </div>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="rect" title="圆角矩形高亮框 (R)">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/></svg>
+                  <span>方框</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="ellipse" title="平滑椭圆高亮圈">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="9" ry="6.5"/></svg>
+                  <span>椭圆</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="pen" title="贝塞尔防抖自由手绘画笔 (P)">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
+                  <span>画笔</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="highlight" title="半透明荧光马克笔高亮带">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                  <span>荧光</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="step" title="自动递增步骤编号圆标 ① ② ③">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M11 8l1-1v10"/></svg>
+                  <span>步骤</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="keystroke" title="立体 3D 键盘快捷键贴纸（如 Ctrl + C，K）">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 13h6"/></svg>
+                  <span>按键贴</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" data-ed-tool="watermark" title="全片半透明角标水印">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5"/></svg>
+                  <span>水印</span>
+                </button>
+                <button type="button" class="vkd-rail-btn" id="ed-btn-title-toggle" title="片头 / 片尾标题封面页">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="7" y1="10" x2="17" y2="10"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+                  <span>片头页</span>
+                </button>
+              </nav>
 
-            <!-- 标题页折叠配置面板 -->
-            <div id="ed-title-panel" class="vkd-ed-title-panel" style="display:none;">
-              <label class="vkd-check-label">
-                <input type="checkbox" id="ed-title-enable">
-                <span>启用标题页</span>
-              </label>
-              <select id="ed-title-pos" class="vkd-select vkd-select-sm">
-                <option value="start" selected>插入片头</option>
-                <option value="end">插入片尾</option>
-              </select>
-              <select id="ed-title-theme" class="vkd-select vkd-select-sm">
-                <option value="tech" selected>科技蓝紫</option>
-                <option value="dark">商务暗夜</option>
-                <option value="light">清爽浅色</option>
-              </select>
-              <input type="text" id="ed-title-main" class="vkd-input" style="width:180px;padding:4px 8px;" value="操作演示教程" placeholder="主标题">
-              <input type="text" id="ed-title-sub" class="vkd-input" style="width:180px;padding:4px 8px;" value="由 视频工具箱 录制" placeholder="副标题 / 作者">
-              <label class="vkd-inline-label">
-                <span>时长</span>
-                <input type="number" id="ed-title-dur" class="vkd-input" min="1" max="10" step="0.5" value="2.5" style="width:56px;padding:3px 6px;">
-                <span>秒</span>
-              </label>
-            </div>
-
-            <!-- 视频预览 + 互动标注画布 -->
-            <div class="vkd-ed-stage-wrap">
-              <div class="vkd-ed-stage" id="ed-stage">
-                <video id="ed-video" playsinline></video>
-                <canvas id="ed-canvas"></canvas>
-              </div>
-            </div>
-
-            <!-- 播控与多段裁剪时间轴 -->
-            <div class="vkd-ed-timeline-card">
-              <div class="vkd-setting-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-                <div class="vkd-setting-row" style="gap:6px;">
-                  <button id="ed-btn-play" class="vkd-btn vkd-btn-primary vkd-btn-xs">▶ 播放</button>
-                  <button id="ed-btn-step-back" class="vkd-btn vkd-btn-secondary vkd-btn-xs" title="后退 0.2 秒">⏪</button>
-                  <button id="ed-btn-step-fwd" class="vkd-btn vkd-btn-secondary vkd-btn-xs" title="前进 0.2 秒">⏩</button>
-                  <span id="ed-time-readout" class="vkd-ed-clock">00:00.0 / 00:00.0</span>
-                </div>
-                <div class="vkd-setting-row" style="gap:6px;">
-                  <button id="ed-btn-set-in" class="vkd-btn vkd-btn-secondary vkd-btn-xs" title="将当前播放点设为片头起点">[ 设为起点</button>
-                  <button id="ed-btn-set-out" class="vkd-btn vkd-btn-secondary vkd-btn-xs" title="将当前播放点设为片尾终点">] 设为终点</button>
-                  <button id="ed-btn-add-cut" class="vkd-btn vkd-btn-danger vkd-btn-xs" title="在当前播放点插入一段要删除的红色区间（可点击调整）">✂ 剪除中间片段</button>
-                  <span id="ed-kept-readout" class="vkd-muted"></span>
-                </div>
-              </div>
-
-              <!-- 可视化时间轴滑轨 -->
-              <div class="vkd-ed-ruler" id="ed-ruler">
-                <div class="vkd-ed-trim-mask-left" id="ed-trim-mask-l"></div>
-                <div class="vkd-ed-trim-mask-right" id="ed-trim-mask-r"></div>
-                <div class="vkd-ed-track-row" id="ed-track-cuts" title="红色块：导出时将剪除的废片区间"></div>
-                <div class="vkd-ed-track-row" id="ed-track-fx" title="蓝/紫块：局部缩放与模糊打码区间"></div>
-                <div class="vkd-ed-track-row" id="ed-track-ann" title="琥珀块：画面标注图层区间"></div>
-                <div class="vkd-ed-trim-handle left" id="ed-handle-in" title="拖动裁剪片头"></div>
-                <div class="vkd-ed-trim-handle right" id="ed-handle-out" title="拖动裁剪片尾"></div>
-                <div class="vkd-ed-playhead" id="ed-playhead"></div>
-              </div>
-            </div>
-
-            <!-- 底部一键导出栏 -->
-            <div class="vkd-ed-export-card">
-              <div class="vkd-setting-row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;">
-                <div class="vkd-setting-row" style="flex-wrap:wrap;gap:8px;">
-                  <div class="vkd-segment" id="ed-export-mode-group">
-                    <button type="button" class="vkd-seg-btn active" data-exp-mode="mp4">🎬 高清 MP4</button>
-                    <button type="button" class="vkd-seg-btn" data-exp-mode="mp4_compact">📱 省流极小 MP4</button>
-                    <button type="button" class="vkd-seg-btn" data-exp-mode="gif">🎞 高清动图 GIF</button>
-                    <button type="button" class="vkd-seg-btn" data-exp-mode="mp3">🎵 纯音频 MP3</button>
+              <!-- 中央超大画布 + 原地文字框/按键捕获/悬浮属性条 + 底部播控条 -->
+              <div class="vkd-nle-center">
+                <div class="vkd-nle-stage-wrap" id="ed-stage-wrap">
+                  <div class="vkd-nle-stage" id="ed-stage">
+                    <video id="ed-video" playsinline></video>
+                    <canvas id="ed-canvas"></canvas>
+                    <!-- 画布原地文字直接编辑浮层（所见即所得，支持多行回车） -->
+                    <textarea id="ed-inline-text" class="vkd-ed-inline-text" rows="1" spellcheck="false" placeholder="输入说明文字（Ctrl+Enter 完成）…" style="display:none;"></textarea>
                   </div>
-                  <div id="ed-gif-opts" class="vkd-setting-row" style="display:none;gap:6px;">
-                    <select id="ed-gif-fps" class="vkd-select vkd-select-sm">
-                      <option value="10">10 fps</option>
-                      <option value="12" selected>12 fps（推荐）</option>
-                      <option value="15">15 fps</option>
-                      <option value="20">20 fps</option>
-                    </select>
-                    <select id="ed-gif-width" class="vkd-select vkd-select-sm">
-                      <option value="480">宽 480px</option>
-                      <option value="640" selected>宽 640px（推荐）</option>
-                      <option value="800">宽 800px</option>
-                      <option value="1080">宽 1080px</option>
-                    </select>
+
+                  <!-- 选中对象就近悬浮快捷操作条（CleanShot X / Figma 风格，免跑右侧栏） -->
+                  <div id="ed-float-bar" class="vkd-ed-floatbar" style="display:none;">
+                    <div id="ed-fb-colors" class="vkd-ed-fb-group">
+                      <button type="button" class="vkd-fb-dot" data-fb-color="#ef4444" style="background:#ef4444;" title="红"></button>
+                      <button type="button" class="vkd-fb-dot" data-fb-color="#facc15" style="background:#facc15;" title="黄"></button>
+                      <button type="button" class="vkd-fb-dot" data-fb-color="#22c55e" style="background:#22c55e;" title="绿"></button>
+                      <button type="button" class="vkd-fb-dot" data-fb-color="#38bdf8" style="background:#38bdf8;" title="蓝"></button>
+                      <button type="button" class="vkd-fb-dot" data-fb-color="#a855f7" style="background:#a855f7;" title="紫"></button>
+                      <button type="button" class="vkd-fb-dot" data-fb-color="#ffffff" style="background:#ffffff;" title="白"></button>
+                    </div>
+                    <div id="ed-fb-stroke" class="vkd-ed-fb-group" style="display:none;">
+                      <button type="button" class="vkd-fb-btn" data-fb-lw="2.5" title="细线条">细</button>
+                      <button type="button" class="vkd-fb-btn" data-fb-lw="4.5" title="标准线条">中</button>
+                      <button type="button" class="vkd-fb-btn" data-fb-lw="7.5" title="醒目粗线条">粗</button>
+                    </div>
+                    <div id="ed-fb-extra" class="vkd-ed-fb-group" style="display:none;"></div>
+                    <span class="vkd-fb-sep"></span>
+                    <button type="button" id="ed-fb-dup" class="vkd-fb-btn" title="复制一份 (Ctrl+D)">复制</button>
+                    <button type="button" id="ed-fb-full" class="vkd-fb-btn" title="将显示时长铺满全片">全片</button>
+                    <button type="button" id="ed-fb-del" class="vkd-fb-btn danger" title="删除 (Delete)">删除</button>
+                  </div>
+
+                  <!-- 3D 快捷键录制浮层 -->
+                  <div id="ed-keycap-pop" class="vkd-ed-keypop" style="display:none;">
+                    <div class="vkd-ed-keypop-title">⌨️ 请直接按下要展示的快捷键组合（或手动输入）</div>
+                    <div class="vkd-setting-row" style="gap:6px;">
+                      <input type="text" id="ed-keycap-input" class="vkd-input" value="Ctrl + C" placeholder="例如 Ctrl + Shift + S">
+                      <button type="button" id="ed-keycap-ok" class="vkd-btn vkd-btn-primary vkd-btn-xs">确定</button>
+                      <button type="button" id="ed-keycap-cancel" class="vkd-btn vkd-btn-ghost vkd-btn-xs">取消</button>
+                    </div>
+                  </div>
+
+                  <!-- 裁剪比例与操作浮条 -->
+                  <div id="ed-crop-bar" class="vkd-nle-cropbar" style="display:none;">
+                    <span id="ed-crop-readout" class="vkd-muted">拖拽框选要保留的区域</span>
+                    <div class="vkd-crop-ratios" id="ed-crop-ratios">
+                      <button type="button" class="vkd-fb-btn active" data-crop-ratio="free">自由</button>
+                      <button type="button" class="vkd-fb-btn" data-crop-ratio="16:9">16:9</button>
+                      <button type="button" class="vkd-fb-btn" data-crop-ratio="9:16">9:16</button>
+                      <button type="button" class="vkd-fb-btn" data-crop-ratio="4:3">4:3</button>
+                      <button type="button" class="vkd-fb-btn" data-crop-ratio="1:1">1:1</button>
+                    </div>
+                    <button type="button" id="ed-btn-crop-apply" class="vkd-btn vkd-btn-primary vkd-btn-xs">✓ 应用裁剪</button>
+                    <button type="button" id="ed-btn-crop-reset" class="vkd-btn vkd-btn-ghost vkd-btn-xs">恢复原画幅</button>
                   </div>
                 </div>
-                <div class="vkd-setting-row" style="gap:8px;">
-                  <button id="ed-btn-play-out" class="vkd-btn vkd-btn-secondary vkd-btn-sm" style="display:none;">▶ 播放成品</button>
-                  <button id="ed-btn-reveal-out" class="vkd-btn vkd-btn-secondary vkd-btn-sm" style="display:none;">📂 定位文件</button>
-                  <button id="ed-btn-send-compress" class="vkd-btn vkd-btn-secondary vkd-btn-sm" style="display:none;">🗜 送入智能压缩</button>
-                  <button id="ed-btn-stop-export" class="vkd-btn vkd-btn-danger vkd-btn-sm" style="display:none;">⏹ 停止</button>
-                  <button id="ed-btn-export" class="vkd-btn vkd-btn-primary">⚡ 一键导出</button>
+
+                <!-- 精致播控与逐帧穿梭剪辑条 -->
+                <div class="vkd-nle-transport">
+                  <div class="vkd-setting-row" style="gap:4px;">
+                    <button type="button" id="ed-btn-frame-prev" class="vkd-nle-tbtn" title="上一帧 (,)">◀|</button>
+                    <button type="button" id="ed-btn-step-back" class="vkd-nle-tbtn" title="后退 1 秒 (Shift+←)">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z"/></svg>
+                    </button>
+                    <button type="button" id="ed-btn-play" class="vkd-nle-playbtn" title="播放/暂停 (Space / K)">▶ 播放</button>
+                    <button type="button" id="ed-btn-step-fwd" class="vkd-nle-tbtn" title="前进 1 秒 (Shift+→)">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>
+                    </button>
+                    <button type="button" id="ed-btn-frame-next" class="vkd-nle-tbtn" title="下一帧 (.)">|▶</button>
+                    <span id="ed-time-readout" class="vkd-ed-clock" style="margin-left:6px;">00:00.0 / 00:00.0</span>
+                  </div>
+                  <div class="vkd-setting-row" style="gap:5px;">
+                    <button type="button" id="ed-btn-set-in" class="vkd-nle-tbtn" title="设当前点为片头起点 (I)">[ 起点</button>
+                    <button type="button" id="ed-btn-split" class="vkd-nle-tbtn accent" title="在播放头位置一刀分割视频片段 (Ctrl+B / C)">✂ 分割</button>
+                    <button type="button" id="ed-btn-add-cut" class="vkd-nle-tbtn danger" title="剪除选中片段或在当前位置切掉一段废片 (S)">🗑 删片段</button>
+                    <button type="button" id="ed-btn-set-out" class="vkd-nle-tbtn" title="设当前点为片尾终点 (O)">终点 ]</button>
+                  </div>
+                  <div class="vkd-setting-row" style="gap:6px;">
+                    <select id="ed-speed-quick" class="vkd-select vkd-select-sm" style="height:26px;padding:0 6px;" title="全局倍速">
+                      <option value="0.5">0.5× 慢放</option>
+                      <option value="0.75">0.75×</option>
+                      <option value="1" selected>1.0× 原速</option>
+                      <option value="1.25">1.25×</option>
+                      <option value="1.5">1.5×</option>
+                      <option value="2">2.0× 快进</option>
+                      <option value="3">3.0×</option>
+                      <option value="4">4.0×</option>
+                    </select>
+                    <button type="button" id="ed-btn-mute-quick" class="vkd-nle-tbtn" title="静音/恢复原声">🔊</button>
+                    <input type="range" id="ed-vol-quick" min="0" max="1" step="0.05" value="1" style="width:56px;" title="预览音量">
+                  </div>
                 </div>
               </div>
-              <div class="vkd-progress-track" style="margin-top:8px;">
-                <div id="ed-export-fill" class="vkd-progress-fill" style="width:0%;"></div>
+
+              <!-- 右侧属性检视面板 -->
+              <aside class="vkd-nle-inspector">
+                <div class="vkd-nle-ins-tabs" role="tablist">
+                  <button type="button" class="vkd-ins-tab active" data-ins-tab="props">属性</button>
+                  <button type="button" class="vkd-ins-tab" data-ins-tab="media">画面/音频</button>
+                  <button type="button" class="vkd-ins-tab" data-ins-tab="export">导出</button>
+                </div>
+
+                <!-- Tab 1：工具与选中对象属性 -->
+                <div class="vkd-ins-pane" id="ed-ins-props">
+                  <div id="ed-prop-label" class="vkd-ins-tip">选择左侧工具在画面拖拽添加，双击文字可快速修改，选中后可拖动边缘调整大小</div>
+
+                  <div id="ed-prop-color-wrap" class="vkd-ins-field" style="display:none;">
+                    <label>颜色</label>
+                    <div class="vkd-swatches">
+                      <button type="button" class="vkd-swatch" data-ed-swatch="#ef4444" style="background:#ef4444;" title="红"></button>
+                      <button type="button" class="vkd-swatch" data-ed-swatch="#facc15" style="background:#facc15;" title="黄"></button>
+                      <button type="button" class="vkd-swatch" data-ed-swatch="#22c55e" style="background:#22c55e;" title="绿"></button>
+                      <button type="button" class="vkd-swatch" data-ed-swatch="#38bdf8" style="background:#38bdf8;" title="蓝"></button>
+                      <button type="button" class="vkd-swatch" data-ed-swatch="#a855f7" style="background:#a855f7;" title="紫"></button>
+                      <button type="button" class="vkd-swatch" data-ed-swatch="#ffffff" style="background:#ffffff;" title="白"></button>
+                      <input type="color" id="ed-prop-color" value="#ef4444" style="width:24px;height:22px;border:none;background:none;cursor:pointer;">
+                    </div>
+                  </div>
+
+                  <div id="ed-prop-text-wrap" class="vkd-ins-field" style="display:none;">
+                    <label>文本内容（双击画面文字可原地直接输入）</label>
+                    <textarea id="ed-prop-text" class="vkd-input" rows="2" style="resize:vertical;min-height:48px;padding:6px 8px;line-height:1.45;" placeholder="输入说明文字（支持回车换行）…">双击修改说明</textarea>
+                  </div>
+
+                  <div id="ed-prop-size-wrap" class="vkd-ins-field" style="display:none;">
+                    <label>字号 / 尺寸</label>
+                    <input type="number" id="ed-prop-fontsize" class="vkd-input" min="14" max="96" value="28">
+                  </div>
+
+                  <div id="ed-prop-stroke-wrap" class="vkd-ins-field" style="display:none;">
+                    <label>线条粗细 <span id="ed-prop-stroke-val" class="vkd-muted">4.5</span></label>
+                    <input type="range" id="ed-prop-stroke" min="2" max="12" step="0.5" value="4.5" style="width:100%;">
+                  </div>
+
+                  <div id="ed-prop-clip-wrap" class="vkd-ins-card" style="display:none;">
+                    <div class="vkd-setting-row" style="justify-content:space-between;">
+                      <strong style="font-size:12.5px;">🎬 选中视频片段</strong>
+                      <span id="ed-prop-clip-range" class="vkd-muted" style="font-size:11px;">00:00 ~ 00:00</span>
+                    </div>
+                    <div class="vkd-ins-field">
+                      <label>该片段独立倍速（如跳过加载等待可设 4× 快进）</label>
+                      <div class="vkd-clip-spd-row" id="ed-clip-speed-btns">
+                        <button type="button" class="vkd-fb-btn" data-clip-spd="0.5">0.5×</button>
+                        <button type="button" class="vkd-fb-btn active" data-clip-spd="1">1×</button>
+                        <button type="button" class="vkd-fb-btn" data-clip-spd="1.5">1.5×</button>
+                        <button type="button" class="vkd-fb-btn" data-clip-spd="2">2×</button>
+                        <button type="button" class="vkd-fb-btn" data-clip-spd="4">4×</button>
+                        <button type="button" class="vkd-fb-btn" data-clip-spd="8">8×</button>
+                      </div>
+                    </div>
+                    <label class="vkd-check-label">
+                      <input type="checkbox" id="ed-clip-mute">
+                      <span>🔇 仅将此片段静音（保留其余段落解说）</span>
+                    </label>
+                    <div class="vkd-setting-row" style="gap:6px;">
+                      <button type="button" id="ed-clip-toggle-del" class="vkd-btn vkd-btn-danger vkd-btn-xs" style="flex:1;justify-content:center;">🗑 剪除此片段</button>
+                    </div>
+                  </div>
+
+                  <div id="ed-prop-blur-wrap" class="vkd-ins-field" style="display:none;">
+                    <label>打码样式与强度</label>
+                    <select id="ed-prop-blur-style" class="vkd-select">
+                      <option value="blur" selected>高斯模糊（柔和遮挡）</option>
+                      <option value="mosaic">像素马赛克（彻底防还原）</option>
+                    </select>
+                    <input type="range" id="ed-prop-blur-strength" min="15" max="100" value="65" style="margin-top:6px;width:100%;">
+                  </div>
+
+                  <div id="ed-prop-spot-wrap" class="vkd-ins-field" style="display:none;">
+                    <label>背景压暗强度 <span id="ed-prop-spot-val" class="vkd-muted">62%</span></label>
+                    <input type="range" id="ed-prop-spot-dim" min="25" max="90" step="1" value="62" style="width:100%;">
+                  </div>
+
+                  <div id="ed-prop-zoom-wrap" class="vkd-ins-field" style="display:none;">
+                    <label>放大倍率 <span id="ed-prop-zoom-val" class="vkd-muted">1.8x</span></label>
+                    <input type="range" id="ed-prop-zoom-scale" min="1.2" max="2.8" step="0.1" value="1.8" style="width:100%;">
+                  </div>
+
+                  <div id="ed-prop-time-wrap" class="vkd-ins-field" style="display:none;">
+                    <label>生效时段（秒）</label>
+                    <div class="vkd-setting-row" style="gap:6px;">
+                      <input type="number" id="ed-prop-start" class="vkd-input" step="0.1" min="0">
+                      <span>~</span>
+                      <input type="number" id="ed-prop-end" class="vkd-input" step="0.1" min="0">
+                    </div>
+                    <div class="vkd-setting-row" style="gap:6px;margin-top:8px;">
+                      <button type="button" id="ed-prop-full-dur" class="vkd-btn vkd-btn-secondary vkd-btn-xs" style="flex:1;">设为全片</button>
+                      <button type="button" id="ed-prop-delete" class="vkd-btn vkd-btn-danger vkd-btn-xs" style="flex:1;">删除此项</button>
+                    </div>
+                  </div>
+
+                  <!-- 片头 / 片尾标题页折叠区 -->
+                  <div id="ed-title-panel" class="vkd-ins-card" style="display:none;">
+                    <div class="vkd-setting-row" style="justify-content:space-between;">
+                      <strong style="font-size:12.5px;">片头 / 片尾标题页</strong>
+                      <label class="vkd-check-label">
+                        <input type="checkbox" id="ed-title-enable">
+                        <span>启用</span>
+                      </label>
+                    </div>
+                    <div class="vkd-setting-row" style="gap:6px;">
+                      <select id="ed-title-pos" class="vkd-select vkd-select-sm" style="flex:1;">
+                        <option value="start" selected>插入片头</option>
+                        <option value="end">插入片尾</option>
+                      </select>
+                      <select id="ed-title-theme" class="vkd-select vkd-select-sm" style="flex:1;">
+                        <option value="tech" selected>科技蓝紫</option>
+                        <option value="dark">商务暗夜</option>
+                        <option value="light">清爽浅色</option>
+                      </select>
+                    </div>
+                    <input type="text" id="ed-title-main" class="vkd-input" value="操作演示教程" placeholder="主标题">
+                    <input type="text" id="ed-title-sub" class="vkd-input" value="由 视频工具箱 录制" placeholder="副标题 / 作者">
+                    <label class="vkd-inline-label">
+                      <span>时长（秒）</span>
+                      <input type="number" id="ed-title-dur" class="vkd-input" min="1" max="10" step="0.5" value="2.5" style="width:70px;">
+                    </label>
+                  </div>
+                </div>
+
+                <!-- Tab 2：画面裁切 / 变速 / 音量 / BGM -->
+                <div class="vkd-ins-pane" id="ed-ins-media" style="display:none;">
+                  <div class="vkd-ins-field">
+                    <label>导出画幅预设</label>
+                    <select id="ed-output-preset" class="vkd-select">
+                      <option value="source" selected>保持原画幅（推荐）</option>
+                      <option value="1080p">1080p 高清</option>
+                      <option value="720p">720p 均衡</option>
+                      <option value="480p">480p 紧凑省流</option>
+                      <option value="vertical_9_16">9:16 竖屏（毛玻璃背景）</option>
+                    </select>
+                  </div>
+                  <div class="vkd-ins-field">
+                    <label>全局变速 <span id="ed-speed-val" class="vkd-muted">1.0×</span></label>
+                    <input type="range" id="ed-speed-range" min="0.5" max="4" step="0.25" value="1" style="width:100%;">
+                  </div>
+                  <div class="vkd-ins-field">
+                    <div class="vkd-setting-row" style="justify-content:space-between;">
+                      <label style="margin:0;">原声音量 <span id="ed-vol-val" class="vkd-muted">100%</span></label>
+                      <label class="vkd-check-label" style="font-size:11.5px;">
+                        <input type="checkbox" id="ed-mute-audio">
+                        <span>静音</span>
+                      </label>
+                    </div>
+                    <input type="range" id="ed-audio-vol" min="0" max="200" step="5" value="100" style="width:100%;margin-top:4px;">
+                  </div>
+                  <div class="vkd-ins-field">
+                    <label>音频淡入 / 淡出（秒）</label>
+                    <div class="vkd-setting-row" style="gap:6px;">
+                      <input type="number" id="ed-fade-in" class="vkd-input" min="0" max="5" step="0.2" value="0" placeholder="淡入">
+                      <input type="number" id="ed-fade-out" class="vkd-input" min="0" max="5" step="0.2" value="0" placeholder="淡出">
+                    </div>
+                  </div>
+                  <div class="vkd-ins-field">
+                    <label>人声变声（导出时生效，专业 Rubber Band 引擎）</label>
+                    <div class="vkd-setting-row" style="gap:6px;">
+                      <select id="ed-voice-preset" class="vkd-select" style="flex:1;">
+                        <option value="none" selected>保持原声</option>
+                        <option value="mature_male">👨 成熟男声</option>
+                        <option value="young_male">🧑 青年男声</option>
+                        <option value="gentle_female">👩 温柔女声</option>
+                        <option value="sweet_girl">👧 甜美少女</option>
+                      </select>
+                      <select id="ed-voice-origin" class="vkd-select" style="width:96px;" title="视频里原本说话人的声音">
+                        <option value="male" selected>原声:男</option>
+                        <option value="female">原声:女</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="vkd-ins-card">
+                    <div class="vkd-setting-row" style="justify-content:space-between;">
+                      <strong style="font-size:12.5px;">背景音乐 (BGM)</strong>
+                      <button type="button" id="ed-btn-clear-bgm" class="vkd-btn vkd-btn-ghost vkd-btn-xs" style="display:none;">清除</button>
+                    </div>
+                    <div id="ed-bgm-name" class="vkd-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">未添加背景音乐</div>
+                    <button type="button" id="ed-btn-pick-bgm" class="vkd-btn vkd-btn-secondary vkd-btn-xs">选择 MP3 / M4A / WAV</button>
+                    <label class="vkd-inline-label" id="ed-bgm-vol-wrap" style="display:none;margin-top:4px;">
+                      <span>配乐音量</span>
+                      <input type="range" id="ed-bgm-vol" min="5" max="120" step="5" value="25" style="flex:1;">
+                    </label>
+                  </div>
+                </div>
+
+                <!-- Tab 3：导出面板 -->
+                <div class="vkd-ins-pane" id="ed-ins-export" style="display:none;">
+                  <div class="vkd-ins-field">
+                    <label>导出格式</label>
+                    <div class="vkd-nle-expgrid" id="ed-export-mode-group">
+                      <button type="button" class="vkd-seg-btn active" data-exp-mode="mp4">高清 MP4</button>
+                      <button type="button" class="vkd-seg-btn" data-exp-mode="mp4_compact">省流 MP4</button>
+                      <button type="button" class="vkd-seg-btn" data-exp-mode="gif">高清 GIF</button>
+                      <button type="button" class="vkd-seg-btn" data-exp-mode="mp3">纯音频 MP3</button>
+                    </div>
+                  </div>
+                  <div id="ed-gif-opts" class="vkd-ins-field" style="display:none;">
+                    <label>GIF 参数</label>
+                    <div class="vkd-setting-row" style="gap:6px;">
+                      <select id="ed-gif-fps" class="vkd-select vkd-select-sm" style="flex:1;">
+                        <option value="10">10 fps</option>
+                        <option value="12" selected>12 fps</option>
+                        <option value="15">15 fps</option>
+                        <option value="20">20 fps</option>
+                      </select>
+                      <select id="ed-gif-width" class="vkd-select vkd-select-sm" style="flex:1;">
+                        <option value="480">宽 480</option>
+                        <option value="640" selected>宽 640</option>
+                        <option value="800">宽 800</option>
+                        <option value="1080">宽 1080</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="vkd-ins-card" style="gap:8px;">
+                    <label class="vkd-check-label" id="ed-lossless-wrap" title="当仅做了片头片尾裁剪或片段删除（未加打码/标注/变速/配乐）时，使用 FFmpeg 流拷贝 1 秒无损秒导">
+                      <input type="checkbox" id="ed-lossless-copy" checked>
+                      <span id="ed-lossless-hint">⚡ 纯剪辑无损极速秒导（1秒出片）</span>
+                    </label>
+                    <button type="button" id="ed-btn-export" class="vkd-btn vkd-btn-primary" style="width:100%;justify-content:center;">⚡ 一键导出成品</button>
+                    <button type="button" id="ed-btn-stop-export" class="vkd-btn vkd-btn-danger vkd-btn-sm" style="display:none;width:100%;justify-content:center;">⏹ 停止导出</button>
+                    <div class="vkd-progress-track">
+                      <div id="ed-export-fill" class="vkd-progress-fill" style="width:0%;"></div>
+                    </div>
+                    <div id="ed-export-status" class="vkd-muted" style="line-height:1.45;">非破坏性编辑，原视频不会被覆盖</div>
+                    <div class="vkd-setting-row" style="flex-wrap:wrap;gap:6px;">
+                      <button type="button" id="ed-btn-play-out" class="vkd-btn vkd-btn-secondary vkd-btn-xs" style="display:none;flex:1;">▶ 播放</button>
+                      <button type="button" id="ed-btn-reveal-out" class="vkd-btn vkd-btn-secondary vkd-btn-xs" style="display:none;flex:1;">📂 定位</button>
+                      <button type="button" id="ed-btn-send-compress" class="vkd-btn vkd-btn-ghost vkd-btn-xs" style="display:none;width:100%;justify-content:center;">🗜 送入智能压缩</button>
+                    </div>
+                  </div>
+                </div>
+              </aside>
+            </div>
+
+            <!-- 底部商业级可缩放音频波形 + 剃刀分割多轨时间轴 -->
+            <div class="vkd-nle-timeline">
+              <div class="vkd-nle-tl-head">
+                <div class="vkd-setting-row" style="gap:8px;min-width:0;">
+                  <span id="ed-kept-readout" class="vkd-ed-summary-pill">成品约 00:00.0</span>
+                  <div id="ed-tl-clip-quick" class="vkd-tl-clip-quick" style="display:none;">
+                    <span id="ed-tl-clip-tag" class="vkd-muted" style="font-size:11px;">片段</span>
+                    <button type="button" class="vkd-fb-btn" data-tl-spd="1">1×</button>
+                    <button type="button" class="vkd-fb-btn" data-tl-spd="2">2×快进</button>
+                    <button type="button" class="vkd-fb-btn" data-tl-spd="4">4×快进</button>
+                    <button type="button" id="ed-tl-clip-mute" class="vkd-fb-btn" title="切换该片段静音">🔇静音</button>
+                    <button type="button" id="ed-tl-clip-del" class="vkd-fb-btn danger" title="剪除或恢复该片段 (Delete)">🗑剪除</button>
+                  </div>
+                </div>
+                <div class="vkd-tl-zoom-bar">
+                  <label class="vkd-check-label" style="font-size:11px;" title="拖动标注与裁剪点时自动磁吸对齐播放头与相邻边缘">
+                    <input type="checkbox" id="ed-tl-snap" checked>
+                    <span>🧲 磁吸</span>
+                  </label>
+                  <span class="vkd-nle-sep"></span>
+                  <button type="button" id="ed-tl-zoom-out" class="vkd-tl-zbtn" title="缩小时间轴 (Ctrl+滚轮)">−</button>
+                  <input type="range" id="ed-tl-zoom" min="1" max="16" step="0.25" value="1" class="vkd-tl-zrange" title="时间轴缩放倍率（Ctrl+鼠标滚轮可无级缩放）">
+                  <button type="button" id="ed-tl-zoom-in" class="vkd-tl-zbtn" title="放大时间轴精剪口误 (Ctrl+滚轮)">＋</button>
+                  <button type="button" id="ed-tl-zoom-fit" class="vkd-tl-zbtn fit" title="缩放到适配全片">全片</button>
+                </div>
               </div>
-              <div id="ed-export-status" class="vkd-muted" style="margin-top:5px;">就绪：剪辑、打码、标注与标题页均为非破坏性编辑，原视频不会被覆盖</div>
+
+              <div class="vkd-nle-tl-body">
+                <!-- 左侧固定轨道标题列 -->
+                <div class="vkd-nle-track-headers" aria-hidden="true">
+                  <div class="vkd-th-row th-ticks">时间轴</div>
+                  <div class="vkd-th-row th-video">🎬 视频分段</div>
+                  <div class="vkd-th-row th-wave">🔊 音频波形</div>
+                  <div class="vkd-th-row th-fx">🛡️ 打码/聚焦</div>
+                  <div class="vkd-th-row th-ann">📝 画面标注</div>
+                </div>
+
+                <!-- 右侧可横向缩放滚动的时间轴画布 -->
+                <div class="vkd-nle-scroll" id="ed-tl-scroll">
+                  <div class="vkd-nle-ruler-wrap" id="ed-ruler">
+                    <div class="vkd-nle-ticks" id="ed-time-ticks"></div>
+
+                    <!-- 视频胶片 + 剃刀分段切片层 -->
+                    <div class="vkd-nle-video-lane">
+                      <div class="vkd-nle-filmstrip" id="ed-filmstrip"></div>
+                      <div class="vkd-nle-clips" id="ed-track-clips"></div>
+                      <div class="vkd-ed-track-cuts-overlay" id="ed-track-cuts"></div>
+                    </div>
+
+                    <!-- 真实音频包络波形轨 -->
+                    <div class="vkd-nle-wave-lane">
+                      <canvas id="ed-waveform-canvas"></canvas>
+                    </div>
+
+                    <!-- 特效与标注多轨区 -->
+                    <div class="vkd-nle-tracks">
+                      <div class="vkd-ed-track-row" id="ed-track-fx-combined">
+                        <div id="ed-track-blur"></div>
+                        <div id="ed-track-fx"></div>
+                      </div>
+                      <div class="vkd-ed-track-row" id="ed-track-ann"></div>
+                    </div>
+
+                    <div class="vkd-ed-trim-mask-left" id="ed-trim-mask-l"></div>
+                    <div class="vkd-ed-trim-mask-right" id="ed-trim-mask-r"></div>
+                    <div class="vkd-ed-trim-handle left" id="ed-handle-in" title="拖动裁剪片头 (I)"></div>
+                    <div class="vkd-ed-trim-handle right" id="ed-handle-out" title="拖动裁剪片尾 (O)"></div>
+                    <div class="vkd-ed-snap-line" id="ed-tl-snap-line" style="display:none;"></div>
+                    <div class="vkd-ed-playhead" id="ed-playhead"><span class="vkd-ed-playhead-cap"></span></div>
+                    <div class="vkd-nle-hover-time" id="ed-hover-time" style="display:none;">00:00.0</div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1465,7 +2016,7 @@
         <div class="vkd-setting-row" style="justify-content:space-between;">
           <div>
             <div class="vkd-setting-title"><svg class="vkd-ic vkd-ic-green"><use href="#ic-refresh"/></svg><span>软件版本与 GitHub 更新</span></div>
-            <div id="set-app-ver-line" class="vkd-muted" style="margin-top:2px;">当前版本 v3.2.2 · 官方发布源 github.com/buuok/VideoToolbox</div>
+            <div id="set-app-ver-line" class="vkd-muted" style="margin-top:2px;">当前版本 v3.3.0 · 官方发布源 github.com/buuok/VideoToolbox</div>
           </div>
           <div class="vkd-setting-row" style="gap:6px;">
             <button id="set-app-update-check" class="vkd-btn vkd-btn-secondary vkd-btn-sm">检查更新</button>
@@ -1590,6 +2141,7 @@
 
   <script src="./downloader.js"></script>
   <script src="./downloader-tools.js"></script>
+  <script src="./downloader-player.js"></script>
   <script src="./downloader-recorder.js"></script>
   <script src="./downloader-guide.js"></script>
 </body>

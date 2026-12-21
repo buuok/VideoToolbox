@@ -686,7 +686,7 @@ const argOf = (a, k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : und
     process.env.ARIA2C_PATH = fakeAria2;
     ytdlp._settingsOverride = { proxy: `socks5://127.0.0.1:${socksPort}`, cookies_browser: '', cookies_file: '' };
     script = [{ code: 0, stdout: 'VK_FILE:' + fakeFile + '\n' }];
-    await ytdlp.downloadTask('https://www.youtube.com/watch?v=ariaBridge11', {
+    await ytdlp.downloadTask('https://vimeo.com/123456789', {
         outputDir: tmpDir,
         useAria2: true,
         jobId: 'job-aria-socks',
@@ -699,6 +699,32 @@ const argOf = (a, k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : und
     assert(confMatch && /vk-aria-[a-f0-9]+\.conf$/i.test(confMatch[1]), 'SOCKS5 代理下应通过本地受限 --conf-path 桥接给 aria2c');
     assert(!dlArgsStr.includes('all-proxy-passwd') && !/@127\.0\.0\.1/.test(dlArgsStr), 'aria2c 命令行参数不得暴露代理认证凭据');
     assert.strictEqual(fs.existsSync(confMatch[1]), false, '任务结束后临时 aria2c 代理配置文件应自动清理');
+
+    // YouTube 即使开启 aria2c 也必须走原生高速直连（googlevideo 对 aria2c 每条连接限速约 0.15MB/s）
+    ytdlp._settingsOverride = { proxy: 'none', cookies_browser: '', cookies_file: '' };
+    script = [{ code: 0, stdout: 'VK_FILE:' + fakeFile + '\n' }];
+    await ytdlp.downloadTask('https://www.youtube.com/watch?v=ytNative001', {
+        outputDir: tmpDir,
+        useAria2: true,
+        jobId: 'job-yt-native',
+    });
+    const ytArgs = calls.at(-1).args;
+    assert(!ytArgs.includes('--downloader') && !ytArgs.includes('--downloader-args'), 'YouTube 不应使用 aria2c 外部下载器');
+    assert.strictEqual(argOf(ytArgs, '--http-chunk-size'), '10M', 'YouTube 原生下载应使用 10M 分块');
+
+    // 原生分块下载的平滑速度：按实际下载量计算，不受分块切换导致的瞬时速度乱跳影响
+    assert.strictEqual(ytdlp.parseByteLabel('10.00MB'), 10 * 1024 * 1024);
+    assert.strictEqual(ytdlp.parseByteLabel('512KiB'), 512 * 1024);
+    assert(Number.isNaN(ytdlp.parseByteLabel('Unknown')));
+    const sm = ytdlp.createSpeedSmoother(3000);
+    assert.strictEqual(sm(0, 1000), null, '样本不足 0.8 秒时不出数');
+    sm(20 * 1024 * 1024, 2000);
+    const bpsSm = sm(40 * 1024 * 1024, 3000);
+    assert(Math.abs(bpsSm / (1024 * 1024) - 20) < 0.01, `平滑速度应为 20MB/s，实际 ${bpsSm}`);
+    assert.strictEqual(ytdlp.formatSpeedLabel(bpsSm), '20.00MB/s');
+    assert.strictEqual(sm(1024, 3500), null, '切换到下一路流（字节数回落）时应重置窗口');
+    assert.strictEqual(ytdlp.formatEtaLabel(160), '02:40');
+    assert.strictEqual(ytdlp.formatEtaLabel(3725), '1:02:05');
     delete process.env.ARIA2C_PATH;
     ytdlp._settingsOverride = { proxy: 'none', cookies_browser: '', cookies_file: '' };
     fakeSocks.close();
@@ -778,8 +804,67 @@ const argOf = (a, k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : und
     const ytTier2 = await ytdlp.downloadTask('https://www.youtube.com/watch?v=tier2test99', { outputDir: tmpDir, jobId: 'job-yt-tier2' });
     assert.strictEqual(ytTier2.client_fallback_used, true);
     assert.strictEqual(ytTier2.client_fallback_tier, 2, 'YouTube 应支持自动升档到第 2 阶免登录客户端');
+    assert(calls.at(-2).args.includes('youtube:player_client=visionos,tv_embedded'), '第 1 阶应优先使用直出 1080p/4K 的高清免登录客户端组');
     assert(calls.at(-1).args.includes('youtube:player_client=ios,mweb,web_embedded'), '第 2 阶应使用 ios,mweb,web_embedded');
     assert(calls.at(-1).args.includes('--force-ipv4'), '免登录回退应附加 --force-ipv4');
+
+    // 验证 The page needs to be reloaded 偶发报错也能 100% 自动触发高清备用客户端兜底
+    ytdlp.clearAnalyzedVideos();
+    script = [
+        { code: 1, stderr: 'ERROR: [youtube] IJoq8LI2el4: The page needs to be reloaded.' },
+        { code: 0, stdout: JSON.stringify({ id: 'IJoq8LI2el4', title: 'Reload Fallback OK', webpage_url: 'https://www.youtube.com/watch?v=IJoq8LI2el4', duration: 600, formats: [{ format_id: '136', ext: 'mp4', protocol: 'https', width: 1280, height: 720, vcodec: 'avc1', acodec: 'none', url: 'https://rr1.googlevideo.com/v136' }, { format_id: '140', ext: 'm4a', protocol: 'https', vcodec: 'none', acodec: 'mp4a', url: 'https://rr1.googlevideo.com/a140' }] }) + '\n' },
+    ];
+    const reloadFallback = await ytdlp.resolvePlayableInfo('https://www.youtube.com/watch?v=IJoq8LI2el4', { singleOnly: true });
+    assert.strictEqual(reloadFallback.summary.title, 'Reload Fallback OK', 'page needs to be reloaded 应自动无感切入备用高清通道');
+    assert(reloadFallback.summary.available_heights.includes(720));
+
+    // 21) v3.3 YouTube Cookie SABR 锁 360p (exit code 0) 自动剥离 Cookie 提档至 1080p/4K；私密视频提档失败时安全保留原认证流
+    ytdlp.clearAnalyzedVideos();
+    ytdlp._youtubeCookiesOverride = ytCk;
+    const sabr360Json = JSON.stringify({
+        id: 'sabr360demo',
+        title: 'SABR 360p Degraded Video',
+        webpage_url: 'https://www.youtube.com/watch?v=sabr360demo',
+        duration: 2854,
+        formats: [
+            { format_id: '18', ext: 'mp4', protocol: 'https', width: 640, height: 360, vcodec: 'avc1.42001E', acodec: 'mp4a.40.2', url: 'https://rr1.googlevideo.com/v18' },
+        ],
+    });
+    const upgraded1080Json = JSON.stringify({
+        id: 'sabr360demo',
+        title: 'SABR 360p Degraded Video',
+        webpage_url: 'https://www.youtube.com/watch?v=sabr360demo',
+        duration: 2854,
+        formats: [
+            { format_id: '18', ext: 'mp4', protocol: 'https', width: 640, height: 360, vcodec: 'avc1.42001E', acodec: 'mp4a.40.2', url: 'https://rr1.googlevideo.com/v18' },
+            { format_id: '137', ext: 'mp4', protocol: 'https', width: 1920, height: 1080, vcodec: 'avc1.640028', acodec: 'none', url: 'https://rr1.googlevideo.com/v137' },
+            { format_id: '140', ext: 'm4a', protocol: 'https', vcodec: 'none', acodec: 'mp4a.40.2', abr: 128, url: 'https://rr1.googlevideo.com/a140' },
+        ],
+    });
+    assert.strictEqual(ytdlp.needsYoutubeHdUpgrade(JSON.parse(sabr360Json)), true, '仅含 360p itag=18 应触发高清提档');
+    assert.strictEqual(ytdlp.needsYoutubeHdUpgrade(JSON.parse(upgraded1080Json)), false, '已含 1080p 分离流不应重复触发提档');
+
+    script = [
+        { code: 0, stdout: sabr360Json + '\n' },
+        { code: 0, stdout: upgraded1080Json + '\n' },
+    ];
+    const upgradedPlay = await ytdlp.resolvePlayableInfo('https://www.youtube.com/watch?v=sabr360demo', { singleOnly: true });
+    assert(upgradedPlay.summary.available_heights.includes(1080), '应从 360p 自动提档至 1080p');
+    assert.strictEqual(upgradedPlay.route.isPublic, true, '提档后应标记为公开无 Cookie 线路防止 googlevideo 403');
+    assert(!calls.at(-1).args.includes('--cookies'), '高清提档探测必须剥离触发 SABR 的 Cookie');
+    assert(calls.at(-1).args.includes('youtube:player_client=visionos,tv_embedded'));
+
+    // 私密/会员专属视频：免登录提档报错时，必须完整保留原登录态解析出的可播 360p 流而不报错崩溃
+    ytdlp.clearAnalyzedVideos();
+    script = [
+        { code: 0, stdout: sabr360Json + '\n' },
+        { code: 1, stderr: 'ERROR: Private video. Sign in if you have been granted access' },
+        { code: 1, stderr: 'ERROR: Private video. Sign in if you have been granted access' },
+    ];
+    const privPlay = await ytdlp.resolvePlayableInfo('https://www.youtube.com/watch?v=priv360only', { singleOnly: true });
+    assert.deepStrictEqual(privPlay.summary.available_heights, [360], '私密视频免登录提档失败应安全保留原登录态结果');
+    assert.strictEqual(privPlay.route.isPublic, false);
+    ytdlp._youtubeCookiesOverride = undefined;
 
     // Facebook 手机分享短链自动展开为规范链接后再交给 yt-dlp
     ytdlp._resolveFacebookShareUrl = async () => 'https://www.facebook.com/reel/9988776655';

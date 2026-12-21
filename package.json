@@ -1,8 +1,8 @@
 {
   "name": "videotoolbox",
-  "version": "3.2.2",
+  "version": "3.3.0",
   "private": true,
-  "description": "视频工具箱 (VideoToolbox) - 高速多平台视频下载、VMAF 智能压缩与 5 合 1 本地媒体工具箱",
+  "description": "视频工具箱 (VideoToolbox) - 高速视频下载、免下载 1080p/4K 在线播放、VMAF 智能压缩、录屏变声快编与 5 合 1 媒体工具箱",
   "repository": {
     "type": "git",
     "url": "https://github.com/buuok/VideoToolbox.git"
@@ -16,7 +16,10 @@
     "test:pro": "node tools/test-downloader-pro.cjs",
     "test:real-args": "node tools/test-ytdlp-real-args.cjs",
     "test:live": "node tools/test-live-download.cjs",
+    "test:player": "node tools/test-stream-player.cjs",
     "test:compress": "node tools/test-video-compressor.cjs",
+    "test:editor": "node tools/test-quick-editor.cjs",
+    "test:voice": "node tools/test-voice-shifter.cjs",
     "test:toolkit": "node tools/test-media-toolkit.cjs",
     "icons": "node tools/generate-downloader-icons.cjs"
   }
