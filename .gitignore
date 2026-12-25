@@ -17,6 +17,7 @@ development-data/
 download_settings.json
 login_clear_sites.json
 login-browser-profile/
+youtube-login-profile/
 **/backend/
 **/logs/
 **/tmp/

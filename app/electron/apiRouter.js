@@ -20,7 +20,7 @@ function sanitizeErrorMessage(raw) {
 async function routeApiCall(endpoint, data = {}) {
     switch (endpoint) {
         case 'health':
-            return { status: 'ok', app: 'VideoToolbox', version: '3.3.0' };
+            return { status: 'ok', app: 'VideoToolbox', version: '3.3.1' };
 
         case 'open-folder':
             return await settingsService.openFolder(data.path);
@@ -53,6 +53,7 @@ async function routeApiCall(endpoint, data = {}) {
             // 打开正版浏览器登录窗口，或导入/取消/清除三站 Cookie
             const siteLogin = require('./services/siteLogin');
             ytdlpService.clearAnalyzedVideos();
+            if (data.action === 'finish') return siteLogin.finishLogin();
             if (data.action === 'cancel') return siteLogin.cancelLogin();
             if (data.action === 'logout') return siteLogin.logout(data.site || 'all');
             if (data.action === 'import') {

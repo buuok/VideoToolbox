@@ -7,15 +7,59 @@ const http = require('http');
 const net = require('net');
 const crypto = require('crypto');
 
+const MAX_CDP_HTTP_BYTES = 1024 * 1024;
+const MAX_CDP_WS_FRAME_BYTES = 16 * 1024 * 1024;
+
+function assertStrictLoopbackEndpoint(rawUrl, expectedProtocol) {
+    const rawStr = String(rawUrl || '');
+    if (!rawStr || /[\r\n\0\t\s]/.test(rawStr)) {
+        throw new Error('拒绝包含非法字符的 CDP 地址');
+    }
+    let u;
+    try { u = new URL(rawStr); } catch {
+        throw new Error('无效的本地 CDP 地址');
+    }
+    if (u.protocol !== expectedProtocol || u.hostname !== '127.0.0.1') {
+        throw new Error('仅允许连接本机 127.0.0.1 环回地址的 CDP');
+    }
+    if (u.username || u.password) {
+        throw new Error('拒绝包含认证凭据的 CDP 地址');
+    }
+    const p = Number(u.port);
+    if (!Number.isInteger(p) || p < 1 || p > 65535) {
+        throw new Error('无效的本地 CDP 端口');
+    }
+    const pathAndQuery = (u.pathname || '/') + (u.search || '');
+    if (/[\r\n\0\s]/.test(pathAndQuery)) {
+        throw new Error('拒绝包含非法字符的 CDP 路径');
+    }
+    return { u, port: p, pathAndQuery };
+}
+
 function httpGetJson(url, timeoutMs = 2500) {
     return new Promise((resolve, reject) => {
-        const req = http.get(url, { timeout: timeoutMs }, res => {
-            let body = '';
-            res.setEncoding('utf8');
-            res.on('data', c => { body += c; });
+        let parsed;
+        try { parsed = assertStrictLoopbackEndpoint(url, 'http:'); } catch (err) { return reject(err); }
+        const req = http.get({
+            hostname: '127.0.0.1',
+            port: parsed.port,
+            path: parsed.pathAndQuery,
+            timeout: timeoutMs,
+        }, res => {
+            const chunks = [];
+            let total = 0;
+            res.on('data', c => {
+                total += c.length;
+                if (total > MAX_CDP_HTTP_BYTES) {
+                    req.destroy();
+                    reject(new Error('CDP HTTP 响应体超过安全上限'));
+                    return;
+                }
+                chunks.push(c);
+            });
             res.on('end', () => {
                 if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
-                try { resolve(JSON.parse(body)); } catch (e) { reject(e); }
+                try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { reject(e); }
             });
         });
         req.on('timeout', () => { req.destroy(); reject(new Error('CDP HTTP timeout')); });
@@ -49,16 +93,16 @@ function encodeWsFrame(opcode, payloadBuf) {
 
 function connectWs(wsUrl, timeoutMs = 5000) {
     return new Promise((resolve, reject) => {
-        const u = new URL(wsUrl);
-        if (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') {
-            return reject(new Error('仅允许连接本机环回地址的 CDP'));
-        }
+        let endpoint;
+        try { endpoint = assertStrictLoopbackEndpoint(wsUrl, 'ws:'); } catch (err) { return reject(err); }
+        const { u, port, pathAndQuery } = endpoint;
         const key = crypto.randomBytes(16).toString('base64');
-        const socket = net.connect({ host: '127.0.0.1', port: Number(u.port) });
+        const socket = net.connect({ host: '127.0.0.1', port });
         let settled = false;
         let upgraded = false;
         let buf = Buffer.alloc(0);
         let fragChunks = [];
+        let fragBytes = 0;
         let fragOpcode = 0;
         let nextId = 1;
         const pending = new Map();
@@ -119,8 +163,19 @@ function connectWs(wsUrl, timeoutMs = 5000) {
                     offset = 4;
                 } else if (payloadLen === 127) {
                     if (buf.length < 10) return;
-                    payloadLen = Number(buf.readBigUInt64BE(2));
+                    const bigLen = buf.readBigUInt64BE(2);
+                    if (bigLen > BigInt(MAX_CDP_WS_FRAME_BYTES)) {
+                        socket.destroy();
+                        fail(new Error('CDP WebSocket 帧长度超过安全上限'));
+                        return;
+                    }
+                    payloadLen = Number(bigLen);
                     offset = 10;
+                }
+                if (payloadLen > MAX_CDP_WS_FRAME_BYTES) {
+                    socket.destroy();
+                    fail(new Error('CDP WebSocket 帧长度超过安全上限'));
+                    return;
                 }
                 const maskLen = masked ? 4 : 0;
                 if (buf.length < offset + maskLen + payloadLen) return;
@@ -143,21 +198,27 @@ function connectWs(wsUrl, timeoutMs = 5000) {
                 }
                 if (opcode === 0xA) continue; // pong
                 if (opcode === 0x0) {
+                    fragBytes += payload.length;
+                    if (fragBytes > MAX_CDP_WS_FRAME_BYTES) {
+                        socket.destroy();
+                        fail(new Error('CDP WebSocket 分片消息超过安全上限'));
+                        return;
+                    }
                     fragChunks.push(Buffer.from(payload));
                     if (fin && fragOpcode === 0x1) {
                         handleMessage(Buffer.concat(fragChunks).toString('utf8'));
                         fragChunks = [];
+                        fragBytes = 0;
                         fragOpcode = 0;
                     }
                 } else if (opcode === 0x1) {
                     if (fin) handleMessage(payload.toString('utf8'));
-                    else { fragOpcode = 0x1; fragChunks = [Buffer.from(payload)]; }
+                    else { fragOpcode = 0x1; fragChunks = [Buffer.from(payload)]; fragBytes = payload.length; }
                 }
             }
         }
 
         socket.on('connect', () => {
-            const pathAndQuery = (u.pathname || '/') + (u.search || '');
             const req = [
                 `GET ${pathAndQuery} HTTP/1.1`,
                 `Host: ${u.host}`,
@@ -176,6 +237,11 @@ function connectWs(wsUrl, timeoutMs = 5000) {
             .digest('base64');
 
         socket.on('data', chunk => {
+            if (buf.length + chunk.length > MAX_CDP_WS_FRAME_BYTES + 16384) {
+                clearTimeout(timer);
+                socket.destroy();
+                return fail(new Error('CDP WebSocket 缓冲区超过安全上限'));
+            }
             buf = Buffer.concat([buf, chunk]);
             if (!upgraded) {
                 const idx = buf.indexOf('\r\n\r\n');

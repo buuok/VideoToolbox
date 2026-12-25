@@ -152,7 +152,7 @@ const SITES = {
     },
     youtube: {
         name: 'YouTube',
-        url: 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F',
+        url: 'https://www.youtube.com/signin?action_handle_signin=true&app=desktop&next=%2F',
         domains: ['youtube.com', 'youtu.be'],
         allowedLoginHosts: ['youtube.com', 'youtu.be', 'google.com', 'accounts.google.com', 'accounts.youtube.com', 'myaccount.google.com'],
         loginCookies: ['SAPISID', '__Secure-3PAPISID', 'LOGIN_INFO', 'SID'],
@@ -271,7 +271,9 @@ function saveSiteCookieList(allCookies, targetSiteKey = '') {
         }
     }
     if (!targetSiteKey || targetSiteKey === 'youtube') {
-        const ytMine = allCookies.filter(c => matchesDomain(c.domain, SITES.youtube.domains));
+        const hasYtAuth = hasSessionSiteLogin(allCookies, 'youtube');
+        const ytSaveDomains = hasYtAuth ? [...SITES.youtube.domains, 'google.com'] : SITES.youtube.domains;
+        const ytMine = allCookies.filter(c => matchesDomain(c.domain, ytSaveDomains));
         if (ytMine.length) {
             const freshYt = toNetscape(ytMine).split('\n').filter(l => l && !l.startsWith('# ') && l !== '');
             writeCookieFile(ytFile, freshYt);
@@ -319,10 +321,23 @@ function findSystemChromium() {
 let openWindow = null;
 let activeBrowserLogin = false;
 let activeLoginCanceller = null;
+let activeLoginFinisher = null;
 
 function getLoginBrowserInfo() {
     const b = findSystemChromium();
     return { available: !!b, name: b?.name || '', exe: b?.exe || '' };
+}
+
+function finishLogin() {
+    if (typeof activeLoginFinisher === 'function') {
+        try { activeLoginFinisher(); } catch { }
+        return { finishing: true };
+    }
+    if (openWindow && !openWindow.isDestroyed()) {
+        try { openWindow.close(); } catch { }
+        return { finishing: true };
+    }
+    return { finishing: false };
 }
 
 function cancelLogin() {
@@ -337,6 +352,211 @@ function cancelLogin() {
     return { cancelled: false };
 }
 
+/** 构造剥离了 Electron / Crashpad / 应用临时目录污染的纯净系统环境变量，使正版浏览器与用户桌面双击启动完全一致 */
+function buildCleanBrowserEnv() {
+    const clean = { ...process.env };
+    for (const k of Object.keys(clean)) {
+        if (/^(CHROME_|ELECTRON_|VIDEOKIT_|GOOGLE_API_KEY|NODE_OPTIONS|PYTHONPYCACHEPREFIX)/i.test(k)) {
+            delete clean[k];
+        }
+    }
+    if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+        const sysTmp = path.join(process.env.LOCALAPPDATA, 'Temp');
+        if (fs.existsSync(sysTmp)) {
+            clean.TEMP = sysTmp;
+            clean.TMP = sysTmp;
+        }
+    }
+    return clean;
+}
+
+function sanitizeBrowserProxyArg(proxy) {
+    if (!proxy) return '';
+    try {
+        const pu = new URL(String(proxy).trim());
+        if (/^(https?|socks[45]h?):$/i.test(pu.protocol) && pu.hostname && !/[\s"'\\]/.test(pu.host)) {
+            const proto = pu.protocol.toLowerCase().replace(/^socks5h:$/, 'socks5:');
+            return `${proto}//${pu.host}`;
+        }
+    } catch { }
+    return '';
+}
+
+function requestGracefulProcessClose(proc) {
+    if (!proc || !proc.pid || proc.exitCode !== null) return;
+    if (process.platform === 'win32') {
+        const tk = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+        // 不加 /F：向浏览器顶层窗口发送 WM_CLOSE，确保 Chromium 将内存中的 Cookie SQLite WAL 完整刷盘后正常退出
+        spawn(tk, ['/PID', String(proc.pid)], { windowsHide: true, stdio: 'ignore' });
+        setTimeout(() => {
+            if (proc.exitCode === null) {
+                spawn(tk, ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+            }
+        }, 4500).unref?.();
+    } else {
+        try { proc.kill('SIGTERM'); } catch { }
+    }
+}
+
+function forceKillProcessTree(proc) {
+    if (!proc || !proc.pid || proc.exitCode !== null) return;
+    if (process.platform === 'win32') {
+        spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
+            ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    } else {
+        try { proc.kill('SIGKILL'); } catch { }
+    }
+}
+
+async function waitForCdpWsUrl(activePortFile, isExitedFn, timeoutMs = 12000) {
+    let activePort = 0;
+    let wsUrl = '';
+    const deadline = Date.now() + timeoutMs;
+    while (!isExitedFn() && Date.now() < deadline) {
+        try {
+            if (fs.existsSync(activePortFile)) {
+                const lines = fs.readFileSync(activePortFile, 'utf8').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+                const pNum = parseInt(lines[0], 10);
+                if (Number.isInteger(pNum) && pNum >= 1 && pNum <= 65535) {
+                    activePort = pNum;
+                    if (lines[1] && /^\/devtools\/browser\/[0-9a-fA-F-]+$/.test(lines[1])) {
+                        wsUrl = `ws://127.0.0.1:${activePort}${lines[1]}`;
+                        break;
+                    }
+                    const info = await cdpClient.httpGetJson(`http://127.0.0.1:${activePort}/json/version`, 800);
+                    if (info?.webSocketDebuggerUrl) { wsUrl = info.webSocketDebuggerUrl; break; }
+                }
+            }
+        } catch { }
+        await new Promise(r => setTimeout(r, 150));
+    }
+    return { activePort, wsUrl };
+}
+
+/**
+ * YouTube 专属两阶段零调试纯净登录（彻底根治 Google accounts.google.com/v3/signin/rejected “此浏览器或应用可能不安全”）：
+ *  - 第一阶段（用户输密码登录期间）：不带 --remote-debugging-port 等任何调试或自动化标志，清理被拒旧缓存后以 100% 纯净正常浏览器打开 YouTube 登录页；
+ *  - 第二阶段（用户关窗或点击「我已登录完成」优雅刷盘退出后）：后台无界面（--headless=new）启动同款浏览器打开 about:blank 0.5 秒，
+ *    通过本机 127.0.0.1 读取已落盘的 YouTube Cookie 并用 Windows DPAPI 加密保存。
+ */
+async function loginYoutubeTwoPhase(site, { proxy = null, browser } = {}) {
+    activeBrowserLogin = true;
+    const profileDir = path.join(require('./settings').getBackendDir(), 'youtube-login-profile');
+    const pendingClear = loadPendingClearSites();
+    // 每次启动 YouTube 纯净登录或重登前均清空独立临时 profile，彻底消除历史 signin/rejected 风控 Cookie 残留并支持随时换号重登
+    try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { }
+    if (pendingClear.delete('youtube')) savePendingClearSites(pendingClear);
+    fs.mkdirSync(profileDir, { recursive: true });
+    const activePortFile = path.join(profileDir, 'DevToolsActivePort');
+    try { fs.unlinkSync(activePortFile); } catch { }
+
+    const safeBrowserProxy = sanitizeBrowserProxyArg(proxy);
+    const cleanEnv = buildCleanBrowserEnv();
+    const phase1Args = [
+        `--user-data-dir=${profileDir}`,
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--window-size=1060,780',
+        ...(safeBrowserProxy ? [`--proxy-server=${safeBrowserProxy}`] : []),
+        site.url,
+    ];
+
+    let p1 = null;
+    let p2 = null;
+    let ws = null;
+    let cancelled = false;
+    let finishRequested = false;
+
+    activeLoginFinisher = () => {
+        finishRequested = true;
+        requestGracefulProcessClose(p1);
+    };
+    activeLoginCanceller = () => {
+        cancelled = true;
+        forceKillProcessTree(p1);
+        forceKillProcessTree(p2);
+    };
+
+    try {
+        p1 = spawn(browser.exe, phase1Args, { env: cleanEnv, windowsHide: false, stdio: 'ignore' });
+        await new Promise((resolve, reject) => {
+            p1.once('exit', () => resolve());
+            p1.once('error', err => reject(err));
+        });
+
+        if (cancelled) {
+            return { site: 'youtube', logged_in: false, cancelled: true, browser: browser.name, ...status() };
+        }
+
+        // 等待操作系统释放 Cookies SQLite 文件句柄后执行后台 0.5 秒无头提取
+        await new Promise(r => setTimeout(r, 250));
+        try { fs.unlinkSync(activePortFile); } catch { }
+
+        const phase2Args = [
+            `--user-data-dir=${profileDir}`,
+            '--headless=new',
+            '--disable-gpu',
+            '--no-first-run',
+            '--no-default-browser-check',
+            '--remote-debugging-port=0',
+            '--remote-debugging-address=127.0.0.1',
+            ...(safeBrowserProxy ? [`--proxy-server=${safeBrowserProxy}`] : []),
+            'about:blank',
+        ];
+        let p2Exited = false;
+        p2 = spawn(browser.exe, phase2Args, { env: cleanEnv, windowsHide: true, stdio: 'ignore' });
+        const p2ExitPromise = new Promise(resolve => {
+            p2.once('exit', () => { p2Exited = true; resolve(); });
+            p2.once('error', () => { p2Exited = true; resolve(); });
+        });
+
+        const { wsUrl } = await waitForCdpWsUrl(activePortFile, () => p2Exited || cancelled, 10000);
+        if (!wsUrl) {
+            forceKillProcessTree(p2);
+            await p2ExitPromise;
+            throw new Error(`未能读取 ${browser.name} 登录数据，请确认已关闭弹出的登录浏览器窗口后重试`);
+        }
+
+        ws = await cdpClient.connectWs(wsUrl, 4000);
+        const cookieRes = await ws.send('Storage.getCookies', {}, 4000);
+        const latestCookies = normalizeCdpCookies(cookieRes.cookies);
+        try { await ws.send('Browser.close', {}, 2000); } catch { }
+        ws.close();
+        ws = null;
+        await Promise.race([p2ExitPromise, new Promise(r => setTimeout(r, 2500))]);
+        if (!p2Exited) forceKillProcessTree(p2);
+
+        if (cancelled) {
+            return { site: 'youtube', logged_in: false, cancelled: true, browser: browser.name, ...status() };
+        }
+        const result = saveSiteCookieList(latestCookies, 'youtube');
+        return {
+            site: 'youtube',
+            logged_in: !!result.youtube,
+            auto_detected: finishRequested,
+            two_phase: true,
+            browser: browser.name,
+            ...result,
+        };
+    } finally {
+        if (ws) { try { ws.close(); } catch { } }
+        forceKillProcessTree(p1);
+        forceKillProcessTree(p2);
+        activeLoginFinisher = null;
+        activeLoginCanceller = null;
+        activeBrowserLogin = false;
+        // 阅后即焚：加密提取完 YouTube Cookie 后立即销毁临时浏览器 profile，避免明文 Google 会话数据库留存磁盘
+        const wipeOnce = () => {
+            try { fs.rmSync(profileDir, { recursive: true, force: true }); return !fs.existsSync(profileDir); } catch { return false; }
+        };
+        if (!wipeOnce()) {
+            setTimeout(() => {
+                if (!wipeOnce()) setTimeout(wipeOnce, 900).unref?.();
+            }, 250).unref?.();
+        }
+    }
+}
+
 /**
  * 借用电脑已安装的正版 Chrome / Edge 独立窗口完成登录：
  * - 不碰用户日常浏览器记录与已开窗口（使用独立 profile 目录）
@@ -349,23 +569,18 @@ async function loginWithSystemBrowser(siteKey, { proxy = null, browser = findSys
     if (!browser) return null;
     if (activeBrowserLogin) throw new Error('登录浏览器窗口已经打开，请先在那个窗口里完成登录');
 
+    if (siteKey === 'youtube') {
+        return await loginYoutubeTwoPhase(site, { proxy, browser });
+    }
+
     activeBrowserLogin = true;
     const profileDir = path.join(require('./settings').getBackendDir(), 'login-browser-profile');
     fs.mkdirSync(profileDir, { recursive: true });
     const activePortFile = path.join(profileDir, 'DevToolsActivePort');
     try { fs.unlinkSync(activePortFile); } catch { }
 
-    // 剥离代理中的账号密码后再传给浏览器命令行（Chromium --proxy-server 不接受内联账密且避免 CLI 泄露）
-    let safeBrowserProxy = '';
-    if (proxy) {
-        try {
-            const pu = new URL(String(proxy).trim());
-            if (/^(https?|socks[45]h?):$/i.test(pu.protocol) && pu.hostname && !/[\s"'\\]/.test(pu.host)) {
-                const proto = pu.protocol.toLowerCase().replace(/^socks5h:$/, 'socks5:');
-                safeBrowserProxy = `${proto}//${pu.host}`;
-            }
-        } catch { }
-    }
+    const safeBrowserProxy = sanitizeBrowserProxyArg(proxy);
+    const cleanEnv = buildCleanBrowserEnv();
 
     const args = [
         `--user-data-dir=${profileDir}`,
@@ -382,52 +597,32 @@ async function loginWithSystemBrowser(siteKey, { proxy = null, browser = findSys
     let ws = null;
     let exited = false;
     let cancelled = false;
+    let finishRequested = false;
     let latestCookies = [];
     let autoDetected = false;
     let activePort = 0;
 
+    activeLoginFinisher = () => {
+        finishRequested = true;
+    };
     activeLoginCanceller = () => {
         cancelled = true;
         exited = true;
         try { if (ws) ws.send('Browser.close', {}, 1500).catch(() => { }); } catch { }
-        if (proc && proc.pid && proc.exitCode === null) {
-            if (process.platform === 'win32') {
-                spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
-                    ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-            } else {
-                try { proc.kill('SIGTERM'); } catch { }
-            }
-        }
+        forceKillProcessTree(proc);
     };
 
     try {
-        proc = spawn(browser.exe, args, { windowsHide: false, stdio: 'ignore' });
+        proc = spawn(browser.exe, args, { env: cleanEnv, windowsHide: false, stdio: 'ignore' });
         const exitPromise = new Promise(resolve => {
             proc.once('exit', () => { exited = true; resolve(); });
             proc.once('error', () => { exited = true; resolve(); });
         });
 
         // 从 Chromium 写入的 DevToolsActivePort 读取系统分配端口与 WS 路径（消除预占端口 TOCTOU 竞态）
-        let wsUrl = '';
-        const deadline = Date.now() + 14000;
-        while (!exited && Date.now() < deadline) {
-            try {
-                if (fs.existsSync(activePortFile)) {
-                    const lines = fs.readFileSync(activePortFile, 'utf8').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-                    const pNum = parseInt(lines[0], 10);
-                    if (Number.isInteger(pNum) && pNum >= 1 && pNum <= 65535) {
-                        activePort = pNum;
-                        if (lines[1] && lines[1].startsWith('/devtools/')) {
-                            wsUrl = `ws://127.0.0.1:${activePort}${lines[1]}`;
-                            break;
-                        }
-                        const info = await cdpClient.httpGetJson(`http://127.0.0.1:${activePort}/json/version`, 800);
-                        if (info?.webSocketDebuggerUrl) { wsUrl = info.webSocketDebuggerUrl; break; }
-                    }
-                }
-            } catch { }
-            await new Promise(r => setTimeout(r, 200));
-        }
+        const cdpInfo = await waitForCdpWsUrl(activePortFile, () => exited, 14000);
+        activePort = cdpInfo.activePort;
+        const wsUrl = cdpInfo.wsUrl;
 
         if (!wsUrl || !activePort) {
             await exitPromise;
@@ -472,17 +667,16 @@ async function loginWithSystemBrowser(siteKey, { proxy = null, browser = findSys
             try {
                 const cookieRes = await ws.send('Storage.getCookies', {}, 4000);
                 latestCookies = normalizeCdpCookies(cookieRes.cookies);
-                if (hasSessionSiteLogin(latestCookies, siteKey)) {
+                if (finishRequested || hasSessionSiteLogin(latestCookies, siteKey)) {
                     let urlReady = true;
-                    if (siteKey === 'youtube') {
+                    if (!finishRequested && siteKey === 'youtube') {
                         const targets = await ws.send('Target.getTargets', {}, 3000).catch(() => ({ targetInfos: [] }));
                         const pages = (targets.targetInfos || []).filter(t => t.type === 'page');
                         urlReady = pages.some(t => isYoutubeHttpsUrl(t.url));
                     }
                     if (urlReady) {
                         autoDetected = true;
-                        // 等待 1.8 秒让站点写齐全部伴随 Cookie（如 __Secure-3PSIDTS / xs / csrftoken）
-                        await new Promise(r => setTimeout(r, 1800));
+                        await new Promise(r => setTimeout(r, finishRequested ? 400 : 1800));
                         try {
                             const finalRes = await ws.send('Storage.getCookies', {}, 4000);
                             latestCookies = normalizeCdpCookies(finalRes.cookies);
@@ -506,6 +700,7 @@ async function loginWithSystemBrowser(siteKey, { proxy = null, browser = findSys
         return { site: siteKey, logged_in: !!result[siteKey], auto_detected: autoDetected, browser: browser.name, ...result };
     } finally {
         if (ws) ws.close();
+        activeLoginFinisher = null;
         activeLoginCanceller = null;
         activeBrowserLogin = false;
     }
@@ -763,6 +958,9 @@ async function logout(site = 'all') {
         const pending = loadPendingClearSites();
         pending.add('youtube');
         savePendingClearSites(pending);
+        if (!activeBrowserLogin) {
+            try { fs.rmSync(path.join(require('./settings').getBackendDir(), 'youtube-login-profile'), { recursive: true, force: true }); } catch { }
+        }
         return status();
     }
     if (target === 'instagram' || target === 'facebook') {
@@ -785,8 +983,9 @@ async function logout(site = 'all') {
     savePendingClearSites(new Set());
     if (!activeBrowserLogin) {
         try { fs.rmSync(path.join(require('./settings').getBackendDir(), 'login-browser-profile'), { recursive: true, force: true }); } catch { }
+        try { fs.rmSync(path.join(require('./settings').getBackendDir(), 'youtube-login-profile'), { recursive: true, force: true }); } catch { }
     }
     return status();
 }
 
-module.exports = { SITES, login, cancelLogin, logout, status, toNetscape, cookiesFilePath, youtubeCookiesFilePath, encryptedCookiePath, hasCookieStorage, readCookiePlainText, materializeTempCookieFile, isYoutubeHttpsUrl, matchesDomain, parseCookieText, importCookies, hasSessionSiteLogin, findSystemChromium, getLoginBrowserInfo, normalizeCdpCookies };
+module.exports = { SITES, login, finishLogin, cancelLogin, logout, status, toNetscape, cookiesFilePath, youtubeCookiesFilePath, encryptedCookiePath, hasCookieStorage, readCookiePlainText, materializeTempCookieFile, isYoutubeHttpsUrl, matchesDomain, parseCookieText, importCookies, hasSessionSiteLogin, findSystemChromium, getLoginBrowserInfo, normalizeCdpCookies, buildCleanBrowserEnv };

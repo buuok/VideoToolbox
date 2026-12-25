@@ -224,6 +224,15 @@
       </div>
     </header>
 
+    <!-- 浏览器纯净登录进行中全局引导条（无论在下载页、在线播放页还是设置页均清晰可见） -->
+    <div id="dl-login-active-banner" class="vkd-clip-banner" style="display:none; margin:8px 16px 0; border-color:rgba(59,130,246,0.5); background:rgba(30,58,138,0.34);">
+      <span class="vkd-clip-text" id="dl-login-active-text">🔑 已打开本机正版浏览器：请在弹出的浏览器中完成登录，进入网站首页后点右侧「✅ 我已登录完成，立即保存」（或直接关掉那个登录浏览器窗口）</span>
+      <div class="vkd-clip-actions">
+        <button id="dl-login-finish-top" class="vkd-btn vkd-btn-primary vkd-btn-xs">✅ 我已登录完成，立即保存</button>
+        <button id="dl-login-cancel-top" class="vkd-btn vkd-btn-danger vkd-btn-xs">✕ 取消</button>
+      </div>
+    </div>
+
     <!-- 主内容区：视频下载面板 -->
     <main id="panel-download" class="vkd-main">
       <!-- 首次启动海外网络温和提示条（直连不通 YouTube 时自动显示，可关闭） -->
@@ -1802,9 +1811,15 @@
       <section class="vkd-setting-card">
         <div class="vkd-setting-title"><svg class="vkd-ic vkd-ic-amber"><use href="#ic-key"/></svg><span>账号登录（调用电脑正版浏览器，免折腾 Cookie）</span></div>
         <div class="vkd-setting-desc">公开的 YouTube / Facebook / Instagram（Reels 与公开帖）视频默认免登录即可直接下载；仅遇私密帖、会员/限龄或强风控视频时，再点「一键登录」借用本机正版 Chrome / Edge 独立窗口登录（不碰日常记录、不被 Google 判为不安全，登录态仅存本机）。</div>
-        <div class="vkd-setting-row" id="set-login-browser-bar" style="justify-content:space-between;">
+        <div class="vkd-setting-row" id="set-login-browser-bar" style="justify-content:space-between; flex-wrap:wrap; gap:6px;">
           <span id="set-login-browser-hint" class="vkd-muted">正在检测本机正版浏览器…</span>
-          <button id="set-login-cancel" class="vkd-btn vkd-btn-danger vkd-btn-xs" style="display:none;">✕ 取消正在进行的登录</button>
+          <div class="vkd-setting-row" style="gap:6px;">
+            <button id="set-login-finish" class="vkd-btn vkd-btn-primary vkd-btn-xs" style="display:none;">✅ 我已登录完成，立即保存</button>
+            <button id="set-login-cancel" class="vkd-btn vkd-btn-danger vkd-btn-xs" style="display:none;">✕ 取消登录</button>
+          </div>
+        </div>
+        <div id="set-login-active-tip" class="vkd-status-box" style="display:none; border-color:rgba(59,130,246,0.45); color:#dbeafe;">
+          🌐 已打开纯净正版浏览器窗口（零调试参数，彻底避开 Google 安全拦截）：请在弹出的浏览器里登录成功进入首页后，点上方<strong>「✅ 我已登录完成，立即保存」</strong>或直接<strong>关闭该登录浏览器窗口</strong>即可自动提取保存。
         </div>
 
         <div class="vkd-site-grid">

@@ -628,9 +628,20 @@
       }
     });
 
-    $('set-login-cancel').addEventListener('click', async () => {
+    const triggerFinishLogin = async () => {
+      const f1 = $('set-login-finish');
+      const f2 = $('dl-login-finish-top');
+      if (f1) { f1.disabled = true; f1.textContent = '正在提取保存…'; }
+      if (f2) { f2.disabled = true; f2.textContent = '正在提取保存…'; }
+      try { await B.api('video/site-login', { action: 'finish' }); } catch { }
+    };
+    const triggerCancelLogin = async () => {
       try { await B.api('video/site-login', { action: 'cancel' }); } catch { }
-    });
+    };
+    $('set-login-finish')?.addEventListener('click', triggerFinishLogin);
+    $('dl-login-finish-top')?.addEventListener('click', triggerFinishLogin);
+    $('set-login-cancel')?.addEventListener('click', triggerCancelLogin);
+    $('dl-login-cancel-top')?.addEventListener('click', triggerCancelLogin);
 
     $('set-archive-clear').addEventListener('click', async () => {
       try {

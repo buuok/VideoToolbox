@@ -1,6 +1,6 @@
 {
   "name": "videotoolbox",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "private": true,
   "description": "视频工具箱 (VideoToolbox) - 高速视频下载、免下载 1080p/4K 在线播放、VMAF 智能压缩、录屏变声快编与 5 合 1 媒体工具箱",
   "repository": {

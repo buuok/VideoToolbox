@@ -196,6 +196,42 @@ function isHlsFormat(f) {
     return isHlsProtocol(f.protocol, f.url);
 }
 
+const MAX_DASH_FRAGMENTS = 10000;
+
+function resolveDashFragmentUrls(f) {
+    if (!f || !Array.isArray(f.fragments) || !f.fragments.length) return [];
+    const base = typeof f.fragment_base_url === 'string' && /^https?:\/\//i.test(f.fragment_base_url) ? f.fragment_base_url : '';
+    const urls = [];
+    const cap = Math.min(f.fragments.length, MAX_DASH_FRAGMENTS);
+    for (let i = 0; i < cap; i++) {
+        const fr = f.fragments[i];
+        if (!fr) continue;
+        let candidate = '';
+        if (typeof fr.url === 'string' && /^https?:\/\//i.test(fr.url)) {
+            candidate = fr.url;
+        } else if (base && typeof fr.path === 'string') {
+            try { candidate = new URL(fr.path, base).href; } catch { }
+        }
+        if (!candidate || /[\r\n\0\s]/.test(candidate)) continue;
+        try {
+            const u = new URL(candidate);
+            if ((u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password) {
+                urls.push(u.href);
+            }
+        } catch { }
+    }
+    return urls;
+}
+
+function isDashSegmentsFormat(f) {
+    if (!f || f.has_drm) return false;
+    const proto = String(f.protocol || '').toLowerCase();
+    if (!proto.includes('dash')) return false;
+    const ext = String(f.ext || '').toLowerCase();
+    if (ext !== 'mp4' && ext !== 'm4a') return false;
+    return resolveDashFragmentUrls(f).length > 0;
+}
+
 function classifyTrackFlags(f) {
     const ext = String(f?.ext || '').toLowerCase();
     const vcodec = f?.vcodec == null ? '' : String(f.vcodec).toLowerCase();
@@ -320,28 +356,38 @@ function parseQualityHeight(quality) {
 }
 
 function selectStreamFormats(info, options = {}) {
+    if (info?.live_status === 'is_upcoming') {
+        throw new Error('该直播/首播尚未开播，请等待主播正式开播后再播放');
+    }
     const formats = Array.isArray(info?.formats) ? info.formats : [];
     const directCombined = [];
     const directVideoOnly = [];
     const directAudioOnly = [];
     const hlsMuxed = [];
     const hlsVideoOnly = [];
+    const hlsAudioOnly = [];
+    const dashVideoOnly = [];
+    const dashAudioOnly = [];
 
     for (const f of formats) {
-        if (!f || !f.url) continue;
+        if (!f || (!f.url && !Array.isArray(f.fragments))) continue;
         const { hasVideo, hasAudio } = classifyTrackFlags(f);
         if (isDirectHttpFormat(f)) {
             if (hasVideo && hasAudio) directCombined.push(f);
             else if (hasVideo) directVideoOnly.push(f);
             else if (hasAudio) directAudioOnly.push(f);
-        } else if (isHlsFormat(f) && hasVideo) {
-            if (hasAudio) hlsMuxed.push(f);
-            else hlsVideoOnly.push(f);
+        } else if (isHlsFormat(f)) {
+            if (hasVideo && hasAudio) hlsMuxed.push(f);
+            else if (hasVideo) hlsVideoOnly.push(f);
+            else if (hasAudio) hlsAudioOnly.push(f);
+        } else if (isDashSegmentsFormat(f)) {
+            if (hasVideo) dashVideoOnly.push(f);
+            else if (hasAudio) dashAudioOnly.push(f);
         }
     }
 
     // 若 info 根级有直链（部分单流站点），补充兜底
-    if (!directCombined.length && !directVideoOnly.length && !hlsMuxed.length && info?.url && /^https?:\/\//i.test(info.url)) {
+    if (!directCombined.length && !directVideoOnly.length && !hlsMuxed.length && !dashVideoOnly.length && info?.url && /^https?:\/\//i.test(info.url)) {
         if (isHlsProtocol(info.protocol, info.url)) {
             hlsMuxed.push({ url: info.url, ext: info.ext || 'mp4', width: info.width, height: info.height, http_headers: info.http_headers });
         } else {
@@ -349,14 +395,22 @@ function selectStreamFormats(info, options = {}) {
         }
     }
 
-    // 优先使用带音轨的完整 HLS；仅在完全无直链与含音轨 HLS 时才退回纯画面 HLS
-    const hlsCandidates = hlsMuxed.length ? hlsMuxed : (!directCombined.length && !directVideoOnly.length ? hlsVideoOnly : []);
+    // 优先使用带音轨的完整 HLS；若分离 HLS 同时具备画面与音轨，也可由内置 FFmpeg 零转码合流
+    const hlsCandidates = hlsMuxed.length
+        ? hlsMuxed
+        : ((hlsAudioOnly.length || (!directCombined.length && !directVideoOnly.length && !dashVideoOnly.length)) ? hlsVideoOnly : []);
 
-    // 整理可供用户切换的画质列表（涵盖直链与高画质 HLS 档位，仅列出 Chromium 可解码格式）
+    // 整理可供用户切换的画质列表（涵盖直链、高画质 HLS 与刚下播 post_live DASH 分片流）
     const availableTiersSet = new Set();
     const hasAudioTrack = directAudioOnly.length > 0;
-    const allPlayableVideos = hasAudioTrack ? [...directCombined, ...directVideoOnly] : [...directCombined];
-    for (const f of [...allPlayableVideos, ...hlsCandidates]) {
+    const hasDashAudio = dashAudioOnly.length > 0 || hasAudioTrack;
+    const allPlayableVideos = [
+        ...directCombined,
+        ...(hasAudioTrack ? directVideoOnly : []),
+        ...hlsCandidates,
+        ...(hasDashAudio ? dashVideoOnly : []),
+    ];
+    for (const f of allPlayableVideos) {
         if (videoCodecScore(f) < 0) continue;
         const tier = snapToTier(formatShortHeight(f));
         if (tier) availableTiersSet.add(tier);
@@ -392,18 +446,28 @@ function selectStreamFormats(info, options = {}) {
     const bestCombined = pickTop(directCombined);
     const bestVideoOnly = pickTop(directVideoOnly);
     const bestHls = pickTop(hlsCandidates);
+    const bestDashVideo = pickTop(dashVideoOnly);
     const bestAudioOnly = pickBestAudioStream(directAudioOnly, {
         audioFormatId: options.audioFormatId,
         audioLang: options.audioLang || 'original',
     });
+    const bestHlsAudio = pickBestAudioStream(hlsAudioOnly, {
+        audioFormatId: options.audioFormatId,
+        audioLang: options.audioLang || 'original',
+    });
+    const bestDashAudio = pickBestAudioStream(dashAudioOnly, {
+        audioFormatId: options.audioFormatId,
+        audioLang: options.audioLang || 'original',
+    });
 
-    // 判断使用「单流直放」、「高清音画分离双轨同步」还是「高画质 HLS 无损封装」：
-    // 若单流合流仅 360p (如 YouTube itag=18)，而分离双轨或含音轨 HLS 有 720p/1080p，绝不锁死在 360p！
+    // 判断使用「单流直放」、「高清音画分离双轨同步」、「post_live DASH 分片流」还是「高画质 HLS 无损封装」
     const combH = bestCombined ? formatShortHeight(bestCombined) : 0;
     const splitH = bestVideoOnly ? formatShortHeight(bestVideoOnly) : 0;
     const hlsH = bestHls ? formatShortHeight(bestHls) : 0;
+    const dashH = bestDashVideo ? formatShortHeight(bestDashVideo) : 0;
     const canDual = !!(bestVideoOnly && bestAudioOnly);
-    const maxAltH = Math.max(canDual ? splitH : 0, hlsH);
+    const canDashDual = !!(bestDashVideo && (bestDashAudio || bestAudioOnly));
+    const maxAltH = Math.max(canDual ? splitH : 0, hlsH, canDashDual ? dashH : 0);
     const combinedMatchesGoal = !!bestCombined
         && !customAudioRequested
         && !multiAudioVideo
@@ -454,15 +518,56 @@ function selectStreamFormats(info, options = {}) {
         };
     }
 
-    // 若无分离双轨但存在更高清的含音轨 HLS（例如 SABR 场景下直链仅 360p，而 HLS 有 720p/1080p），优先高画质 HLS 无损封装
+    // YouTube 刚结束尚在归档期的直播回放（live_status === 'post_live'，全流为 http_dash_segments fMP4 分片）
+    if (canDashDual && (!bestCombined || dashH > combH * 1.15) && dashH >= hlsH) {
+        const h = formatShortHeight(bestDashVideo);
+        const vFrags = resolveDashFragmentUrls(bestDashVideo);
+        const totalDur = Number(info?.duration) || 0;
+        const vFragDur = Number(bestDashVideo.target_duration) || (totalDur > 0 && vFrags.length ? totalDur / vFrags.length : 5);
+        const audioFmt = bestDashAudio || bestAudioOnly;
+        const aFrags = bestDashAudio ? resolveDashFragmentUrls(bestDashAudio) : [];
+        const aFragDur = bestDashAudio
+            ? (Number(bestDashAudio.target_duration) || (totalDur > 0 && aFrags.length ? totalDur / aFrags.length : vFragDur))
+            : 0;
+        return {
+            mode: 'dash_segments',
+            quality: snapToTier(h) ? `${snapToTier(h)}p` : (h ? `${h}p` : '高清'),
+            availableQualities: availableQualities.length ? availableQualities : (snapToTier(h) ? [`${snapToTier(h)}p`] : []),
+            video: {
+                url: vFrags[0],
+                fragments: vFrags,
+                targetDuration: vFragDur,
+                mime: 'video/mp4',
+                headers: sanitizeUpstreamHeaders(bestDashVideo.http_headers || info?.http_headers),
+                filesize: 0,
+                height: h,
+                fps: Math.round(Number(bestDashVideo.fps) || 0),
+                formatId: String(bestDashVideo.format_id || ''),
+            },
+            audio: audioFmt ? {
+                url: aFrags[0] || audioFmt.url,
+                fragments: aFrags.length ? aFrags : null,
+                targetDuration: aFragDur || vFragDur,
+                mime: 'audio/mp4',
+                headers: sanitizeUpstreamHeaders(audioFmt.http_headers || info?.http_headers),
+                filesize: Number(audioFmt.filesize) || Number(audioFmt.filesize_approx) || 0,
+                formatId: String(audioFmt.format_id || ''),
+                lang: String(audioFmt.language || ''),
+            } : null,
+        };
+    }
+
+    // 若无分离双轨但存在更高清的 HLS（例如直播流或 SABR 场景下直链仅 360p，而 HLS 有 720p/1080p），优先高画质 HLS 无损封装
     if (bestHls && (!bestCombined || hlsH > combH * 1.15)) {
         const h = formatShortHeight(bestHls);
+        const hlsHasOwnAudio = classifyTrackFlags(bestHls).hasAudio;
         return {
             mode: 'hls_remux',
             quality: snapToTier(h) ? `${snapToTier(h)}p` : (h ? `${h}p` : '流媒体'),
             availableQualities: availableQualities.length ? availableQualities : (snapToTier(h) ? [`${snapToTier(h)}p`] : []),
             video: {
                 url: bestHls.url,
+                hlsAudioUrl: (!hlsHasOwnAudio && bestHlsAudio?.url) ? bestHlsAudio.url : '',
                 mime: 'video/mp4',
                 headers: sanitizeUpstreamHeaders(bestHls.http_headers || info?.http_headers),
                 filesize: 0,
@@ -497,12 +602,14 @@ function selectStreamFormats(info, options = {}) {
     if (hlsCandidates.length) {
         const picked = bestHls || hlsCandidates[0];
         const h = formatShortHeight(picked);
+        const hlsHasOwnAudio = classifyTrackFlags(picked).hasAudio;
         return {
             mode: 'hls_remux',
             quality: snapToTier(h) ? `${snapToTier(h)}p` : (h ? `${h}p` : '流媒体'),
             availableQualities: availableQualities.length ? availableQualities : (snapToTier(h) ? [`${snapToTier(h)}p`] : []),
             video: {
                 url: picked.url,
+                hlsAudioUrl: (!hlsHasOwnAudio && bestHlsAudio?.url) ? bestHlsAudio.url : '',
                 mime: 'video/mp4',
                 headers: sanitizeUpstreamHeaders(picked.http_headers || info?.http_headers),
                 filesize: 0,
@@ -800,6 +907,7 @@ function buildPublicSessionPayload(sess) {
         mode: sess.selected.mode,
         quality: sess.selected.quality,
         available_qualities: sess.selected.availableQualities,
+        frag_duration: Number(sess.selected?.video?.targetDuration) || 0,
         video_url: `${base}/video`,
         audio_url: sess.selected.audio ? `${base}/audio` : '',
         subtitles: (sess.subtitles || []).map(s => ({
@@ -867,7 +975,15 @@ async function resolvePlayerSession(url, options = {}) {
             audioLang: options.audioLang || 'original',
         });
         assertSafeStreamUrl(selected.video.url);
-        if (selected.audio) assertSafeStreamUrl(selected.audio.url);
+        if (Array.isArray(selected.video.fragments) && selected.video.fragments.length > 1) {
+            assertSafeStreamUrl(selected.video.fragments[selected.video.fragments.length - 1]);
+        }
+        if (selected.audio) {
+            assertSafeStreamUrl(selected.audio.url);
+            if (Array.isArray(selected.audio.fragments) && selected.audio.fragments.length > 1) {
+                assertSafeStreamUrl(selected.audio.fragments[selected.audio.fragments.length - 1]);
+            }
+        }
         subtitles = extractPlayableSubtitles(resolved.info);
     }
 
@@ -920,7 +1036,15 @@ async function switchSessionVariant(token, options = {}) {
         audioLang: options.audioLang || 'original',
     });
     assertSafeStreamUrl(nextSelected.video.url, { allowPrivateTargets: sess.allowPrivateTargets });
-    if (nextSelected.audio) assertSafeStreamUrl(nextSelected.audio.url, { allowPrivateTargets: sess.allowPrivateTargets });
+    if (Array.isArray(nextSelected.video.fragments) && nextSelected.video.fragments.length > 1) {
+        assertSafeStreamUrl(nextSelected.video.fragments[nextSelected.video.fragments.length - 1], { allowPrivateTargets: sess.allowPrivateTargets });
+    }
+    if (nextSelected.audio) {
+        assertSafeStreamUrl(nextSelected.audio.url, { allowPrivateTargets: sess.allowPrivateTargets });
+        if (Array.isArray(nextSelected.audio.fragments) && nextSelected.audio.fragments.length > 1) {
+            assertSafeStreamUrl(nextSelected.audio.fragments[nextSelected.audio.fragments.length - 1], { allowPrivateTargets: sess.allowPrivateTargets });
+        }
+    }
 
     // 生成新 Token，强制浏览器媒体元素放弃旧 Range 缓存重新拉取新画质
     const nextToken = crypto.randomBytes(24).toString('hex');
@@ -1129,7 +1253,7 @@ async function resolveSessionSubtitle(token, subId) {
 }
 
 /** 仅供离线单元测试创建内存会话（永不通过 IPC 暴露） */
-function createSessionForTest({ video, audio = null, subtitles = [], proxy = '', cookies = [], allowPrivateTargets = false } = {}) {
+function createSessionForTest({ mode = '', video, audio = null, subtitles = [], proxy = '', cookies = [], allowPrivateTargets = false } = {}) {
     evictOverflowSessions();
     const token = crypto.randomBytes(24).toString('hex');
     const sess = {
@@ -1142,7 +1266,7 @@ function createSessionForTest({ video, audio = null, subtitles = [], proxy = '',
         proxy,
         cookies,
         selected: {
-            mode: audio ? 'dual' : 'single',
+            mode: mode || (audio ? 'dual' : 'single'),
             quality: '1080p',
             availableQualities: ['1080p'],
             video,
@@ -1392,7 +1516,7 @@ async function openUpstreamFollowRedirects(initialUrl, { method, headers, proxy,
             currentUrl = assertSafeStreamUrl(nextHref, { allowPrivateTargets });
             continue;
         }
-        return opened;
+        return { ...opened, finalUrlObj: currentUrl };
     }
     throw new Error('媒体流重定向次数过多');
 }
@@ -1711,6 +1835,270 @@ async function streamStitchedChunks(sess, track, rangePlan, chunkSize, { forceAu
     return new Response(webStream, { status: outStatus, headers: outHeaders });
 }
 
+/**
+ * 纯内存 fMP4 分片拼接与解码时间戳归零（专供 YouTube post_live 刚下播回放 http_dash_segments 流使用）：
+ * - 首块保留 ftyp + moov 并清零单分片时长字段（等同 FFmpeg empty_moov 无限流，防止浏览器在 5 秒处误判播完）
+ * - 后续分片剥离重复 ftyp/moov/emsg，将 moof -> traf -> tfdt 时间戳相对首块归零并重写连续 mfhd 序号
+ */
+function patchMoovDurationIndeterminate(buf, moovOff, moovEnd) {
+    let off = moovOff + 8;
+    while (off + 8 <= moovEnd) {
+        const sz = buf.readUInt32BE(off);
+        if (sz < 8 || off + sz > moovEnd) break;
+        const tp = buf.subarray(off + 4, off + 8).toString('ascii');
+        if (tp === 'mvhd') {
+            const ver = buf[off + 8];
+            if (ver === 0 && sz >= 28) buf.writeUInt32BE(0, off + 24);
+            else if (ver === 1 && sz >= 40) buf.writeBigUInt64BE(0n, off + 32);
+        } else if (tp === 'mvex') {
+            let mOff = off + 8;
+            const mEnd = off + sz;
+            while (mOff + 8 <= mEnd) {
+                const mSz = buf.readUInt32BE(mOff);
+                if (mSz < 8 || mOff + mSz > mEnd) break;
+                const mTp = buf.subarray(mOff + 4, mOff + 8).toString('ascii');
+                if (mTp === 'mehd') buf.write('free', mOff + 4, 4, 'ascii');
+                mOff += mSz;
+            }
+        } else if (tp === 'trak') {
+            let tOff = off + 8;
+            const tEnd = off + sz;
+            while (tOff + 8 <= tEnd) {
+                const tSz = buf.readUInt32BE(tOff);
+                if (tSz < 8 || tOff + tSz > tEnd) break;
+                const tTp = buf.subarray(tOff + 4, tOff + 8).toString('ascii');
+                if (tTp === 'tkhd') {
+                    const ver = buf[tOff + 8];
+                    if (ver === 0 && tSz >= 32) buf.writeUInt32BE(0, tOff + 28);
+                    else if (ver === 1 && tSz >= 44) buf.writeBigUInt64BE(0n, tOff + 36);
+                } else if (tTp === 'mdia') {
+                    let dOff = tOff + 8;
+                    const dEnd = tOff + tSz;
+                    while (dOff + 8 <= dEnd) {
+                        const dSz = buf.readUInt32BE(dOff);
+                        if (dSz < 8 || dOff + dSz > dEnd) break;
+                        const dTp = buf.subarray(dOff + 4, dOff + 8).toString('ascii');
+                        if (dTp === 'mdhd') {
+                            const ver = buf[dOff + 8];
+                            if (ver === 0 && dSz >= 28) buf.writeUInt32BE(0, dOff + 24);
+                            else if (ver === 1 && dSz >= 40) buf.writeBigUInt64BE(0n, dOff + 32);
+                        }
+                        dOff += dSz;
+                    }
+                }
+                tOff += tSz;
+            }
+        }
+        off += sz;
+    }
+}
+
+function transformDashFmp4Fragment(rawBuf, state) {
+    const buf = Buffer.from(rawBuf);
+    const outParts = [];
+    let off = 0;
+    while (off + 8 <= buf.length) {
+        let size = buf.readUInt32BE(off);
+        let hdr = 8;
+        if (size === 1) {
+            if (off + 16 > buf.length) break;
+            size = Number(buf.readBigUInt64BE(off + 8));
+            hdr = 16;
+        } else if (size === 0) {
+            size = buf.length - off;
+        }
+        if (size < hdr || off + size > buf.length) break;
+        const type = buf.subarray(off + 4, off + 8).toString('ascii');
+
+        if (type === 'ftyp') {
+            if (!state.initSent) outParts.push(buf.subarray(off, off + size));
+        } else if (type === 'moov') {
+            if (!state.initSent) {
+                if (hdr === 8) patchMoovDurationIndeterminate(buf, off, off + size);
+                outParts.push(buf.subarray(off, off + size));
+            }
+        } else if (type === 'emsg' || type === 'sidx' || type === 'styp') {
+            // 剥离分片事件/索引附加盒，确保连续 fMP4 流干净无缝
+        } else if (type === 'moof') {
+            let cOff = off + hdr;
+            const moofEnd = off + size;
+            while (cOff + 8 <= moofEnd) {
+                const cSize = buf.readUInt32BE(cOff);
+                if (cSize < 8 || cOff + cSize > moofEnd) break;
+                const cType = buf.subarray(cOff + 4, cOff + 8).toString('ascii');
+                if (cType === 'mfhd' && cSize >= 16) {
+                    state.seq = (state.seq || 0) + 1;
+                    buf.writeUInt32BE(state.seq, cOff + 12);
+                } else if (cType === 'traf') {
+                    let tOff = cOff + 8;
+                    const trafEnd = cOff + cSize;
+                    while (tOff + 8 <= trafEnd) {
+                        const tSize = buf.readUInt32BE(tOff);
+                        if (tSize < 8 || tOff + tSize > trafEnd) break;
+                        const tType = buf.subarray(tOff + 4, tOff + 8).toString('ascii');
+                        if (tType === 'tfdt' && tSize >= 16) {
+                            const ver = buf[tOff + 8];
+                            if (ver === 1 && tSize >= 20) {
+                                const cur = buf.readBigUInt64BE(tOff + 12);
+                                if (state.baseTfdt === null) state.baseTfdt = cur;
+                                buf.writeBigUInt64BE(cur >= state.baseTfdt ? (cur - state.baseTfdt) : 0n, tOff + 12);
+                            } else if (ver === 0) {
+                                const cur = BigInt(buf.readUInt32BE(tOff + 12));
+                                if (state.baseTfdt === null) state.baseTfdt = cur;
+                                buf.writeUInt32BE((cur >= state.baseTfdt ? Number(cur - state.baseTfdt) : 0) >>> 0, tOff + 12);
+                            }
+                        }
+                        tOff += tSize;
+                    }
+                }
+                cOff += cSize;
+            }
+            outParts.push(buf.subarray(off, off + size));
+        } else {
+            outParts.push(buf.subarray(off, off + size));
+        }
+        off += size;
+    }
+    state.initSent = true;
+    return Buffer.concat(outParts);
+}
+
+async function fetchFragmentBuffer(fragUrl, sess, headers, signal) {
+    assertSafeStreamUrl(fragUrl, { allowPrivateTargets: sess.allowPrivateTargets });
+    const opened = await openUpstreamFollowRedirects(fragUrl, {
+        method: 'GET',
+        headers,
+        proxy: sess.proxy,
+        cookies: sess.cookies,
+        allowPrivateTargets: sess.allowPrivateTargets,
+        signal,
+    });
+    const status = opened.res.statusCode || 0;
+    if (status < 200 || status >= 300) {
+        opened.detachSignal();
+        opened.abort();
+        throw new Error(`分片拉流失败 (HTTP ${status})`);
+    }
+    return await new Promise((resolve, reject) => {
+        const chunks = [];
+        let total = 0;
+        let done = false;
+        const finish = (err, buf) => {
+            if (done) return;
+            done = true;
+            opened.detachSignal();
+            if (err) {
+                try { opened.abort(); } catch { }
+                reject(err);
+            } else {
+                resolve(buf);
+            }
+        };
+        opened.res.on('data', c => {
+            if (done) return;
+            total += c.length;
+            if (total > 24 * 1024 * 1024) {
+                finish(new Error('单个媒体分片超过安全体积上限'));
+                return;
+            }
+            chunks.push(c);
+        });
+        opened.res.once('end', () => finish(null, Buffer.concat(chunks)));
+        opened.res.once('close', () => finish(null, Buffer.concat(chunks)));
+        opened.res.once('error', err => finish(err));
+    });
+}
+
+async function streamDashSegments(sess, track, request, startSec = 0, { forceAudioMime = false } = {}) {
+    const frags = Array.isArray(track.fragments) ? track.fragments : [];
+    if (!frags.length) return new Response('No Fragments', { status: 404 });
+    const fragDur = Number(track.targetDuration) > 0 ? Number(track.targetDuration) : 5;
+    const startIdx = Math.max(0, Math.min(frags.length - 1, Math.floor((Number(startSec) || 0) / fragDur)));
+
+    const abortCtrl = new AbortController();
+    const stop = () => {
+        try { abortCtrl.abort(); } catch { }
+        sess.activeAborts.delete(stop);
+    };
+    sess.activeAborts.add(stop);
+    request.signal?.addEventListener('abort', stop, { once: true });
+    const detach = () => {
+        request.signal?.removeEventListener('abort', stop);
+        sess.activeAborts.delete(stop);
+    };
+
+    const fmp4State = { initSent: false, baseTfdt: null, seq: 0 };
+    let cursorIdx = startIdx;
+    let pumping = false;
+    let closed = false;
+    let prefetchIdx = -1;
+    let prefetchPromise = null;
+
+    const loadFrag = (idx) => fetchFragmentBuffer(frags[idx], sess, track.headers || {}, abortCtrl.signal);
+
+    const body = new ReadableStream({
+        async pull(controller) {
+            if (pumping || closed || abortCtrl.signal.aborted) return;
+            pumping = true;
+            try {
+                while (!closed && !abortCtrl.signal.aborted && cursorIdx < frags.length) {
+                    const idx = cursorIdx;
+                    const rawPromise = (prefetchIdx === idx && prefetchPromise) ? prefetchPromise : loadFrag(idx);
+                    prefetchIdx = -1;
+                    prefetchPromise = null;
+
+                    if (idx + 1 < frags.length) {
+                        prefetchIdx = idx + 1;
+                        prefetchPromise = loadFrag(idx + 1);
+                        prefetchPromise.catch(() => { }); // 交由下一轮 await 处理，防止未捕获警告
+                    }
+
+                    const rawBuf = await rawPromise;
+                    if (closed || abortCtrl.signal.aborted) break;
+                    cursorIdx++;
+                    if (rawBuf && rawBuf.length > 0) {
+                        const outBuf = transformDashFmp4Fragment(rawBuf, fmp4State);
+                        if (outBuf.length > 0) {
+                            controller.enqueue(new Uint8Array(outBuf.buffer, outBuf.byteOffset, outBuf.byteLength));
+                        }
+                    }
+                    if (cursorIdx >= frags.length) {
+                        closed = true;
+                        detach();
+                        try { controller.close(); } catch { }
+                        break;
+                    }
+                    if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+                        break;
+                    }
+                }
+            } catch (err) {
+                if (!closed && !abortCtrl.signal.aborted) {
+                    closed = true;
+                    detach();
+                    try { controller.error(err); } catch { }
+                }
+            } finally {
+                pumping = false;
+            }
+        },
+        cancel() {
+            closed = true;
+            detach();
+            stop();
+        },
+    });
+
+    return new Response(body, {
+        status: 200,
+        headers: {
+            'Content-Type': forceAudioMime ? 'audio/mp4' : (track.mime || 'video/mp4'),
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+        },
+    });
+}
+
 async function assertSafeHlsPlaylist(m3uUrlObj, sess, headers, depth = 0) {
     if (depth > 1) return { allSameRoot: false, finalUrlObj: m3uUrlObj };
     const originRoot = (() => { try { return getRootDomain(new URL(sess.pageUrl).hostname); } catch { return ''; } })();
@@ -1722,7 +2110,8 @@ async function assertSafeHlsPlaylist(m3uUrlObj, sess, headers, depth = 0) {
         allowPrivateTargets: sess.allowPrivateTargets,
         signal: null,
     });
-    const finalUrlStr = opened.res.headers?.location ? m3uUrlObj.href : m3uUrlObj.href;
+    const resolvedFinalObj = opened.finalUrlObj || m3uUrlObj;
+    const finalUrlStr = resolvedFinalObj.href;
     const status = opened.res.statusCode || 0;
     const text = await new Promise((resolve) => {
         const chunks = [];
@@ -1738,7 +2127,8 @@ async function assertSafeHlsPlaylist(m3uUrlObj, sess, headers, depth = 0) {
         opened.res.on('data', chunk => {
             if (done) return;
             total += chunk.length;
-            if (total > 1024 * 1024) {
+            // YouTube 长时间 DVR 直播 .m3u8 列表可达 4~8 MB，放宽上限至 12 MB
+            if (total > 12 * 1024 * 1024) {
                 finish('');
                 return;
             }
@@ -1752,7 +2142,7 @@ async function assertSafeHlsPlaylist(m3uUrlObj, sess, headers, depth = 0) {
         throw new Error('安全策略：无效或不可达的 HLS M3U8 播放列表');
     }
     const baseHref = finalUrlStr;
-    let allSameRoot = !!(originRoot && getRootDomain(m3uUrlObj.hostname) === originRoot);
+    let allSameRoot = !!(originRoot && getRootDomain(resolvedFinalObj.hostname) === originRoot);
     const childPlaylists = [];
     for (const rawLine of text.split(/\r?\n/)) {
         const line = rawLine.trim();
@@ -1781,14 +2171,20 @@ async function assertSafeHlsPlaylist(m3uUrlObj, sess, headers, depth = 0) {
         const sub = await assertSafeHlsPlaylist(child, sess, headers, depth + 1);
         if (!sub.allSameRoot) allSameRoot = false;
     }
-    return { allSameRoot, finalUrlObj: m3uUrlObj };
+    return { allSameRoot, finalUrlObj: resolvedFinalObj };
 }
 
 async function streamHlsViaFfmpeg(sess, track, request, startSec = 0) {
     const ffmpegPath = require('./ffmpeg').resolveCommand('ffmpeg');
     const urlObj = assertSafeStreamUrl(track.url, { allowPrivateTargets: sess.allowPrivateTargets });
+    const audioUrlObj = track.hlsAudioUrl ? assertSafeStreamUrl(track.hlsAudioUrl, { allowPrivateTargets: sess.allowPrivateTargets }) : null;
     // 启动 FFmpeg 前先在主进程完成 M3U8 重定向与全部分片/密钥 URI 的深度 SSRF 校验
-    const { allSameRoot } = await assertSafeHlsPlaylist(urlObj, sess, track.headers || {});
+    const { allSameRoot: vSameRoot } = await assertSafeHlsPlaylist(urlObj, sess, track.headers || {});
+    let allSameRoot = vSameRoot;
+    if (audioUrlObj) {
+        const { allSameRoot: aSameRoot } = await assertSafeHlsPlaylist(audioUrlObj, sess, track.headers || {});
+        if (!aSameRoot) allSameRoot = false;
+    }
     let bridge = null;
     let httpProxy = '';
     if (sess.proxy) {
@@ -1808,17 +2204,29 @@ async function streamHlsViaFfmpeg(sess, track, request, startSec = 0) {
         hdrLines.push(`${stripCrlf(k)}: ${stripCrlf(v)}\r\n`);
     }
 
+    const isLive = !!sess.summary?.is_live;
+    const buildInputFlags = () => {
+        const flags = [];
+        if (hdrLines.length) flags.push('-headers', hdrLines.join(''));
+        if (httpProxy) flags.push('-http_proxy', httpProxy);
+        if (isLive && !(Number.isFinite(startSec) && startSec > 0.1)) {
+            flags.push('-live_start_index', '-3');
+        } else if (Number.isFinite(startSec) && startSec > 0.1) {
+            flags.push('-ss', startSec.toFixed(2));
+        }
+        return flags;
+    };
+
     const args = [
         '-nostdin', '-loglevel', 'error',
         '-protocol_whitelist', 'http,https,tls,tcp,crypto',
+        ...buildInputFlags(),
+        '-i', urlObj.href,
     ];
-    if (hdrLines.length) args.push('-headers', hdrLines.join(''));
-    if (httpProxy) args.push('-http_proxy', httpProxy);
-    if (Number.isFinite(startSec) && startSec > 0.1) {
-        args.push('-ss', startSec.toFixed(2));
+    if (audioUrlObj) {
+        args.push(...buildInputFlags(), '-i', audioUrlObj.href, '-map', '0:v:0', '-map', '1:a:0');
     }
     args.push(
-        '-i', urlObj.href,
         '-c', 'copy',
         '-bsf:a', 'aac_adtstoasc',
         '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
@@ -1937,6 +2345,16 @@ async function handleStreamRequest(request) {
 
         if (!track || !track.url) {
             return new Response('Track Not Found', { status: 404 });
+        }
+
+        // post_live DASH fMP4 分片流（纯内存无缝拼接 + ?start=秒数 分片对齐秒拖）
+        if (sess.selected.mode === 'dash_segments' && Array.isArray(track.fragments) && track.fragments.length) {
+            if (method === 'HEAD') {
+                return new Response(null, { status: 200, headers: { 'Content-Type': kind === 'audio' ? 'audio/mp4' : 'video/mp4', 'Cache-Control': 'no-store' } });
+            }
+            const startRaw = Number(u.searchParams.get('start') || 0);
+            const startSec = Number.isFinite(startRaw) && startRaw > 0 ? Math.min(86400, Math.max(0, startRaw)) : 0;
+            return await streamDashSegments(sess, track, request, startSec, { forceAudioMime: kind === 'audio' });
         }
 
         // HLS 兜底模式走内置 FFmpeg 无损转 fMP4（支持 ?start=秒数 分片级秒拖定位）

@@ -374,6 +374,146 @@ async function test(name, fn) {
     }
   });
 
+  await test('selectStreamFormats & handleStreamRequest: YouTube post_live dash_segments fMP4 stitching, indeterminate moov patch & ?start= offset seek', async () => {
+    // 1) 未开播预约直播直接给出清晰中文提示
+    assert.throws(() => sp.selectStreamFormats({ live_status: 'is_upcoming', formats: [] }), /尚未开播/);
+
+    // 2) YouTube post_live 全 http_dash_segments 流选出 1080p 双轨分片模式
+    const postLiveInfo = {
+      live_status: 'post_live',
+      duration: 15,
+      formats: [
+        {
+          format_id: '134', ext: 'mp4', protocol: 'http_dash_segments', width: 640, height: 360, vcodec: 'avc1.4D401E', acodec: 'none',
+          fragments: [{ url: 'https://rr1.googlevideo.com/v134?sq=0' }, { url: 'https://rr1.googlevideo.com/v134?sq=1' }, { url: 'https://rr1.googlevideo.com/v134?sq=2' }],
+        },
+        {
+          format_id: '299', ext: 'mp4', protocol: 'http_dash_segments', width: 1920, height: 1080, fps: 60, vcodec: 'avc1.64002A', acodec: 'none',
+          fragments: [{ url: 'https://rr1.googlevideo.com/v299?sq=0' }, { url: 'https://rr1.googlevideo.com/v299?sq=1' }, { url: 'https://rr1.googlevideo.com/v299?sq=2' }],
+        },
+        {
+          format_id: '140', ext: 'm4a', protocol: 'http_dash_segments', vcodec: 'none', acodec: 'mp4a.40.2', abr: 128,
+          fragments: [{ url: 'https://rr1.googlevideo.com/a140?sq=0' }, { url: 'https://rr1.googlevideo.com/a140?sq=1' }, { url: 'https://rr1.googlevideo.com/a140?sq=2' }],
+        },
+      ],
+    };
+    const sel = sp.selectStreamFormats(postLiveInfo, { quality: 'auto' });
+    assert.equal(sel.mode, 'dash_segments');
+    assert.equal(sel.quality, '1080p');
+    assert.deepEqual(sel.availableQualities, ['1080p', '360p']);
+    assert.equal(sel.video.fragments.length, 3);
+    assert.equal(sel.audio.fragments.length, 3);
+    assert.equal(sel.video.targetDuration, 5);
+
+    // 3) 构造真实 MP4 Box 树测试流拼接、moov 单片时长清零与 tfdt 相对起点归零
+    const box = (type, payload) => {
+      const b = Buffer.alloc(8 + payload.length);
+      b.writeUInt32BE(b.length, 0);
+      b.write(type, 4, 4, 'ascii');
+      payload.copy(b, 8);
+      return b;
+    };
+    const makeSelfContainedFrag = (seq, tfdtVal, sampleText) => {
+      const ftyp = box('ftyp', Buffer.from('isom\x00\x00\x02\x00'));
+      const mvhdPayload = Buffer.alloc(20); // ver=0, mvhd total size=28, duration at box_off+24 => payload_off+16
+      mvhdPayload.writeUInt32BE(5000, 16);
+      const mehdPayload = Buffer.alloc(8); // ver=0, fragment_duration=5000
+      mehdPayload.writeUInt32BE(5000, 4);
+      const tkhdPayload = Buffer.alloc(24); // ver=0, tkhd total size=32, duration at box_off+28 => payload_off+20
+      tkhdPayload.writeUInt32BE(5000, 20);
+      const mdhdPayload = Buffer.alloc(20); // ver=0, mdhd total size=28, duration at box_off+24 => payload_off+16
+      mdhdPayload.writeUInt32BE(5000, 16);
+      const moov = box('moov', Buffer.concat([
+        box('mvhd', mvhdPayload),
+        box('mvex', box('mehd', mehdPayload)),
+        box('trak', Buffer.concat([box('tkhd', tkhdPayload), box('mdia', box('mdhd', mdhdPayload))])),
+      ]));
+      const emsg = box('emsg', Buffer.from('event-meta'));
+      const mfhdPayload = Buffer.alloc(8);
+      mfhdPayload.writeUInt32BE(seq, 4);
+      const tfdtPayload = Buffer.alloc(12); // ver=1 (64-bit baseMediaDecodeTime)
+      tfdtPayload[0] = 1;
+      tfdtPayload.writeBigUInt64BE(BigInt(tfdtVal), 4);
+      const moof = box('moof', Buffer.concat([
+        box('mfhd', mfhdPayload),
+        box('traf', box('tfdt', tfdtPayload)),
+      ]));
+      const mdat = box('mdat', Buffer.from(sampleText, 'utf8'));
+      return Buffer.concat([ftyp, moov, emsg, moof, mdat]);
+    };
+
+    const fragsData = [
+      makeSelfContainedFrag(10, 0, 'FRAG0'),
+      makeSelfContainedFrag(11, 5000, 'FRAG1'),
+      makeSelfContainedFrag(12, 10000, 'FRAG2'),
+    ];
+    const dashSrv = http.createServer((req, res) => {
+      const m = /^\/frag\/(\d+)$/.exec(req.url || '');
+      if (m && fragsData[Number(m[1])]) {
+        const b = fragsData[Number(m[1])];
+        res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': String(b.length) });
+        res.end(b);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise(r => dashSrv.listen(0, '127.0.0.1', r));
+    const dPort = dashSrv.address().port;
+
+    const parseBoxes = (buf) => {
+      const list = [];
+      let off = 0;
+      while (off + 8 <= buf.length) {
+        const sz = buf.readUInt32BE(off);
+        const tp = buf.subarray(off + 4, off + 8).toString('ascii');
+        list.push({ type: tp, size: sz, body: buf.subarray(off + 8, off + sz), raw: buf.subarray(off, off + sz) });
+        off += sz;
+      }
+      return list;
+    };
+
+    try {
+      const fragUrls = [0, 1, 2].map(i => `http://127.0.0.1:${dPort}/frag/${i}`);
+      const tok = sp.createSessionForTest({
+        mode: 'dash_segments',
+        video: { url: fragUrls[0], fragments: fragUrls, targetDuration: 5, mime: 'video/mp4', headers: {} },
+        audio: { url: fragUrls[0], fragments: fragUrls, targetDuration: 5, mime: 'audio/mp4', headers: {} },
+        allowPrivateTargets: true,
+      });
+
+      // A) 从头播放：仅出现 1 次 ftyp+moov，0 次 emsg，3 个 moof+mdat，mvhd duration 清零，mehd 变 free
+      const fullResp = await sp.handleStreamRequest(new Request(`stream-media://play/${tok}/video`));
+      assert.equal(fullResp.status, 200);
+      const fullBuf = Buffer.from(await fullResp.arrayBuffer());
+      const topFull = parseBoxes(fullBuf);
+      assert.deepEqual(topFull.map(b => b.type), ['ftyp', 'moov', 'moof', 'mdat', 'moof', 'mdat', 'moof', 'mdat']);
+      const moovChildren = parseBoxes(topFull[1].body);
+      assert.equal(moovChildren.find(b => b.type === 'mvhd').body.readUInt32BE(16), 0, 'mvhd duration 必须清零防 5 秒停播');
+      const mvexChildren = parseBoxes(moovChildren.find(b => b.type === 'mvex').body);
+      assert.equal(mvexChildren[0].type, 'free', 'mehd 必须转为 free');
+
+      // B) 拖动到 ?start=5.4（命中第 2 片 sq=1）：仅拉取 FRAG1+FRAG2，且首片 tfdt 从 5000 归零为 0、次片为 5000
+      const seekResp = await sp.handleStreamRequest(new Request(`stream-media://play/${tok}/video?start=5.4`));
+      assert.equal(seekResp.status, 200);
+      const seekBuf = Buffer.from(await seekResp.arrayBuffer());
+      const topSeek = parseBoxes(seekBuf);
+      assert.deepEqual(topSeek.map(b => b.type), ['ftyp', 'moov', 'moof', 'mdat', 'moof', 'mdat']);
+      assert.equal(topSeek[3].body.toString('utf8'), 'FRAG1');
+      assert.equal(topSeek[5].body.toString('utf8'), 'FRAG2');
+      const readTfdt = (moofBox) => {
+        const traf = parseBoxes(moofBox.body).find(b => b.type === 'traf');
+        const tfdt = parseBoxes(traf.body).find(b => b.type === 'tfdt');
+        return Number(tfdt.body.readBigUInt64BE(4));
+      };
+      assert.equal(readTfdt(topSeek[2]), 0, 'seek 后首个 moof tfdt 必须归零');
+      assert.equal(readTfdt(topSeek[4]), 5000, '后续分片 tfdt 必须保持平滑递增');
+      sp.closeSession(tok);
+    } finally {
+      await new Promise(r => dashSrv.close(r));
+    }
+  });
+
   const failed = results.filter(r => !r.ok);
   console.log(`\nstreamPlayer tests summary: ${results.length - failed.length}/${results.length} passed`);
   if (failed.length) process.exit(1);

@@ -864,6 +864,51 @@ const argOf = (a, k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : und
     const privPlay = await ytdlp.resolvePlayableInfo('https://www.youtube.com/watch?v=priv360only', { singleOnly: true });
     assert.deepStrictEqual(privPlay.summary.available_heights, [360], '私密视频免登录提档失败应安全保留原登录态结果');
     assert.strictEqual(privPlay.route.isPublic, false);
+
+    // 22) v3.3.1 已登录 YouTube 遇 post_live 刚下播回放 ("This live event has ended") 自动剥离 Cookie 走免登录 TV/visionos 通道成功（播放解析 + 下载双通路）
+    ytdlp.clearAnalyzedVideos();
+    const postLiveDashJson = JSON.stringify({
+        id: 'Y7Z8-m6OZaA',
+        title: '2026年12月23日-AI组学习-第3期',
+        webpage_url: 'https://www.youtube.com/watch?v=Y7Z8-m6OZaA',
+        duration: 3098,
+        is_live: false,
+        live_status: 'post_live',
+        formats: [
+            { format_id: '299', ext: 'mp4', protocol: 'http_dash_segments', width: 1728, height: 1080, vcodec: 'avc1.64002A', acodec: 'none', fragments: [{ url: 'https://rr1.googlevideo.com/v299?sq=0' }] },
+            { format_id: '140', ext: 'm4a', protocol: 'http_dash_segments', vcodec: 'none', acodec: 'mp4a.40.2', abr: 128, fragments: [{ url: 'https://rr1.googlevideo.com/a140?sq=0' }] },
+        ],
+    });
+    assert.strictEqual(ytdlp.needsYoutubeHdUpgrade(JSON.parse(postLiveDashJson)), false, '已含 1080p DASH 分片回放不应误判为无流');
+    script = [
+        { code: 1, stderr: 'ERROR: [youtube] Y7Z8-m6OZaA: This live event has ended.' },
+        { code: 0, stdout: postLiveDashJson + '\n' },
+    ];
+    const postLivePlay = await ytdlp.resolvePlayableInfo('https://www.youtube.com/live/Y7Z8-m6OZaA', { singleOnly: true });
+    assert.strictEqual(postLivePlay.summary.live_status, 'post_live');
+    assert(postLivePlay.summary.available_heights.includes(1080), 'post_live 应在已登录态下自动剥离 Cookie 解出 1080p');
+    assert(calls.at(-2).args.includes('--cookies') && !calls.at(-1).args.includes('--cookies'), '遇 This live event has ended 应自动去 Cookie 重试');
+
+    // 已登录态下直接下载 post_live 或触发 visionos 备用客户端时，必须剥离 --cookies 防止 yt-dlp 跳过 visionos/ios
+    ytdlp.clearAnalyzedVideos();
+    script = [
+        { code: 1, stderr: 'ERROR: [youtube] Y7Z8-m6OZaA: This live event has ended.' },
+        { code: 1, stderr: 'ERROR: HTTP Error 403: Forbidden' },
+        { code: 0, stdout: 'VK_FILE:' + fakeFile + '\n' },
+    ];
+    const postLiveDl = await ytdlp.downloadTask('https://www.youtube.com/live/Y7Z8-m6OZaA', {
+        outputDir: tmpDir,
+        quality: '480p',
+        sectionStart: '00:00:05',
+        sectionEnd: '00:00:15',
+        jobId: 'job-postlive-cookie-dl',
+    });
+    assert.strictEqual(postLiveDl.filepath, fakeFile);
+    assert(calls.at(-1).args.includes('youtube:player_client=visionos,tv_embedded'), '应切入 visionos 高清免登录客户端');
+    assert(!calls.at(-1).args.includes('--cookies'), '显式指定 visionos 客户端时必须自动剥离 --cookies');
+    assert(!calls.at(-1).args.includes('--http-chunk-size'), '/live/ 直播回放分片流不得携带 --http-chunk-size 10M 以防 hang=1 卡死');
+    assert(!calls.at(-1).args.includes('--force-keyframes-at-cuts'), '/live/ 直播回放分片流片段截取不得携带 --force-keyframes-at-cuts 以防 FFmpeg 直连无序号母链崩溃');
+
     ytdlp._youtubeCookiesOverride = undefined;
 
     // Facebook 手机分享短链自动展开为规范链接后再交给 yt-dlp

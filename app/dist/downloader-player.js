@@ -190,7 +190,10 @@
         return;
       }
       tx.textContent = message;
-      const needLogin = /登录|Cookie|Sign in|401|私密|限龄/i.test(message);
+      const siteAlreadyLoggedIn = !!(item?.platform && B.state?.net?.site_login?.[item.platform]);
+      const needLogin = !siteAlreadyLoggedIn
+        && !/未返回可供播放器解码的视频流/.test(message)
+        && /要求登录|需要.*登录|Cookie|Sign in|401|被作者设为私密|年龄限制|会员专属/i.test(message);
       const needProxy = /代理|VPN|连不上|超时|无法连接/i.test(message);
       if (loginBtn) {
         loginBtn.style.display = needLogin ? '' : 'none';
@@ -206,12 +209,16 @@
     }
 
     function isDualMode() {
-      return pState.mode === 'dual';
+      return pState.mode === 'dual' || (pState.mode === 'dash_segments' && !!pState.baseAudioUrl);
+    }
+
+    function isOffsetStreamMode() {
+      return pState.mode === 'hls_remux' || pState.mode === 'dash_segments';
     }
 
     function getDuration() {
       const mDur = Number(pState.meta?.duration);
-      if (pState.mode === 'hls_remux' && Number.isFinite(mDur) && mDur > 0) return mDur;
+      if (isOffsetStreamMode() && Number.isFinite(mDur) && mDur > 0) return mDur;
       const vDur = Number(videoEl.duration);
       if (Number.isFinite(vDur) && vDur > 0) return vDur;
       return Number.isFinite(mDur) && mDur > 0 ? mDur : 0;
@@ -219,7 +226,7 @@
 
     function getCurrentPlayTime() {
       const raw = Number(videoEl.currentTime) || 0;
-      return pState.mode === 'hls_remux' ? (Number(pState.hlsTimeOffset) || 0) + raw : raw;
+      return isOffsetStreamMode() ? (Number(pState.hlsTimeOffset) || 0) + raw : raw;
     }
 
     // ==================== 音频/视频双轨同步与播放控制 ====================
@@ -283,13 +290,23 @@
       if (btn) btn.classList.toggle('active', !!pState.prefs.theater);
     }
 
+    function canDirectSeekAudioTo(targetTime) {
+      if (pState.mode !== 'dash_segments') return true;
+      const ranges = audioEl.seekable && audioEl.seekable.length ? audioEl.seekable : audioEl.buffered;
+      if (!ranges || !ranges.length) return false;
+      for (let i = 0; i < ranges.length; i++) {
+        if (targetTime >= ranges.start(i) - 0.05 && targetTime <= ranges.end(i) + 0.05) return true;
+      }
+      return false;
+    }
+
     async function playSynced() {
       if (!videoEl.getAttribute('src')) return;
       pState.wantPlaying = true;
       setError('');
       applyVolumeAndSpeed();
       if (isDualMode()) {
-        if (Number.isFinite(videoEl.currentTime) && Math.abs(audioEl.currentTime - videoEl.currentTime) > 0.15) {
+        if (Number.isFinite(videoEl.currentTime) && Math.abs(audioEl.currentTime - videoEl.currentTime) > 0.15 && canDirectSeekAudioTo(videoEl.currentTime)) {
           try { audioEl.currentTime = videoEl.currentTime; } catch { }
         }
         await Promise.allSettled([videoEl.play(), audioEl.play()]);
@@ -332,22 +349,42 @@
       seekPending = true;
       const myGen = pState.gen;
 
-      // HLS 实时无损封装流：直接通知主进程 FFmpeg 按 -ss 秒跳对应 TS 分片
-      if (pState.mode === 'hls_remux' && pState.baseVideoUrl) {
-        pState.hlsTimeOffset = t;
-        updateProgressUi(t);
-        if (showTip) showOsd(`⏩ ${fmtTime(t)}`);
-        const sep = pState.baseVideoUrl.includes('?') ? '&' : '?';
-        videoEl.src = t > 0.1 ? `${pState.baseVideoUrl}${sep}start=${t.toFixed(2)}` : pState.baseVideoUrl;
+      // HLS 实时无损封装流 / post_live DASH 分片流：按分片对齐 ?start=秒数 重新拉流定位
+      if (isOffsetStreamMode() && pState.baseVideoUrl) {
+        const fragDur = pState.mode === 'dash_segments' && pState.fragDuration > 0 ? pState.fragDuration : 0;
+        const aligned = fragDur > 0 ? Math.floor(t / fragDur) * fragDur : t;
+        pState.hlsTimeOffset = aligned;
+        updateProgressUi(aligned);
+        if (showTip) showOsd(`⏩ ${fmtTime(aligned)}`);
+        if (isDualMode()) {
+          try { videoEl.pause(); } catch { }
+          try { audioEl.pause(); } catch { }
+        }
+        const buildOffsetUrl = (base) => {
+          const sep = base.includes('?') ? '&' : '?';
+          return aligned > 0.1 ? `${base}${sep}start=${aligned.toFixed(2)}` : base;
+        };
+        videoEl.src = buildOffsetUrl(pState.baseVideoUrl);
         videoEl.load();
+        if (isDualMode() && pState.baseAudioUrl) {
+          audioEl.src = buildOffsetUrl(pState.baseAudioUrl);
+          audioEl.load();
+        }
         applyVolumeAndSpeed();
+        const waitMeta = (el) => new Promise(r => {
+          if (el.readyState >= 1) return r();
+          el.addEventListener('loadedmetadata', r, { once: true });
+        });
+        const readyWaiters = (isDualMode() && pState.baseAudioUrl) ? [waitMeta(videoEl), waitMeta(audioEl)] : [waitMeta(videoEl)];
+        let settled = false;
         const onReady = () => {
-          if (pState.gen !== myGen) return;
+          if (settled || pState.gen !== myGen) return;
+          settled = true;
           seekPending = false;
           if (wasPlaying && pState.wantPlaying) playSynced();
         };
-        videoEl.addEventListener('loadedmetadata', onReady, { once: true });
-        setTimeout(() => { if (pState.gen === myGen && seekPending) onReady(); }, 3500);
+        Promise.all(readyWaiters).then(onReady);
+        setTimeout(() => { if (pState.gen === myGen && seekPending) onReady(); }, 4000);
         return;
       }
 
@@ -441,7 +478,7 @@
         if (videoEl.readyState < 2 || audioEl.readyState < 2) return;
         const drift = audioEl.currentTime - videoEl.currentTime;
         const baseSpeed = pState.prefs.speed || 1;
-        if (Math.abs(drift) > 0.28) {
+        if (Math.abs(drift) > 0.28 && canDirectSeekAudioTo(videoEl.currentTime)) {
           // 明显漂移（如卡顿恢复后）：对齐音频到视频当前帧
           try { audioEl.currentTime = videoEl.currentTime; } catch { }
           videoEl.playbackRate = baseSpeed;
@@ -523,7 +560,7 @@
       // 缓冲条
       const bufBar = $('pl-buf-bar');
       if (bufBar && dur > 0 && videoEl.buffered && videoEl.buffered.length > 0) {
-        const offset = pState.mode === 'hls_remux' ? (Number(pState.hlsTimeOffset) || 0) : 0;
+        const offset = isOffsetStreamMode() ? (Number(pState.hlsTimeOffset) || 0) : 0;
         let bufEnd = 0;
         for (let i = 0; i < videoEl.buffered.length; i++) {
           if (offset + videoEl.buffered.start(i) <= cur + 1) {
@@ -700,8 +737,10 @@
       if (titleEl) titleEl.textContent = item.title || item.url || '正在加载…';
       const parts = [];
       if (item.uploader) parts.push(item.uploader);
+      if (payload?.meta?.is_live) parts.push('🔴 正在直播');
       if (payload?.quality) parts.push(payload.quality);
       if (payload?.mode === 'dual') parts.push('高清音画双轨');
+      else if (payload?.mode === 'dash_segments') parts.push('高清直播回放分片');
       else if (payload?.mode === 'hls_remux') parts.push('实时流封装');
       else if (item.localPath) parts.push('本地文件直放');
       if (payload?.meta?.route_label) parts.push(payload.meta.route_label);
@@ -718,8 +757,14 @@
       releaseCurrentSession();
       pState.sessionToken = payload.token || '';
       pState.baseVideoUrl = payload.video_url || '';
+      pState.baseAudioUrl = payload.audio_url || '';
+      pState.fragDuration = Number(payload.frag_duration) || 0;
       pState.mode = payload.mode || 'single';
-      pState.hlsTimeOffset = (payload.mode === 'hls_remux' && resumeTime > 0.5) ? resumeTime : 0;
+      const isOffset = payload.mode === 'hls_remux' || payload.mode === 'dash_segments';
+      const alignedResume = (payload.mode === 'dash_segments' && pState.fragDuration > 0 && resumeTime > 0.5)
+        ? Math.floor(resumeTime / pState.fragDuration) * pState.fragDuration
+        : resumeTime;
+      pState.hlsTimeOffset = (isOffset && alignedResume > 0.5) ? alignedResume : 0;
       pState.meta = payload.meta || null;
       pState.chapters = Array.isArray(payload.meta?.chapters) ? payload.meta.chapters : [];
 
@@ -743,16 +788,19 @@
       renderChapterTicks();
 
       videoEl.querySelectorAll('track').forEach(tr => tr.remove());
-      if (payload.mode === 'hls_remux' && resumeTime > 0.5 && payload.video_url) {
-        const sep = payload.video_url.includes('?') ? '&' : '?';
-        videoEl.src = `${payload.video_url}${sep}start=${resumeTime.toFixed(2)}`;
-      } else {
-        videoEl.src = payload.video_url;
-      }
+      const buildInitUrl = (base) => {
+        if (!base) return '';
+        if (isOffset && alignedResume > 0.5) {
+          const sep = base.includes('?') ? '&' : '?';
+          return `${base}${sep}start=${alignedResume.toFixed(2)}`;
+        }
+        return base;
+      };
+      videoEl.src = buildInitUrl(payload.video_url);
       videoEl.load();
 
-      if (payload.mode === 'dual' && payload.audio_url) {
-        audioEl.src = payload.audio_url;
+      if ((payload.mode === 'dual' || payload.mode === 'dash_segments') && payload.audio_url) {
+        audioEl.src = buildInitUrl(payload.audio_url);
         audioEl.load();
       } else {
         audioEl.removeAttribute('src');
@@ -791,7 +839,7 @@
       });
 
       try {
-        if (payload.mode === 'dual' && payload.audio_url) {
+        if ((payload.mode === 'dual' || payload.mode === 'dash_segments') && payload.audio_url) {
           await Promise.all([waitReady(videoEl), waitReady(audioEl)]);
         } else {
           await waitReady(videoEl);
@@ -803,7 +851,7 @@
 
       if (pState.gen !== myGen) return;
       renderChapterTicks();
-      if (resumeTime > 0.5 && payload.mode !== 'hls_remux') {
+      if (resumeTime > 0.5 && !isOffset) {
         try { videoEl.currentTime = resumeTime; } catch { }
         if (isDualMode()) {
           try { audioEl.currentTime = resumeTime; } catch { }

@@ -1346,15 +1346,36 @@
 
   async function runOneClickSiteLogin(siteKey, retryItemId = '') {
     const label = PLATFORM_META[siteKey]?.label || siteKey;
+    const isYt = siteKey === 'youtube';
     const btn = $(`btn-login-${siteKey}`);
     const origText = btn ? btn.textContent : '';
     if (btn) {
       btn.disabled = true;
       btn.textContent = '等待登录…';
     }
+    const finishBtn = $('set-login-finish');
+    const topFinishBtn = $('dl-login-finish-top');
     const cancelBtn = $('set-login-cancel');
+    const activeTip = $('set-login-active-tip');
+    const topBanner = $('dl-login-active-banner');
+    const topText = $('dl-login-active-text');
+    if (finishBtn) { finishBtn.style.display = ''; finishBtn.disabled = false; finishBtn.textContent = '✅ 我已登录完成，立即保存'; }
+    if (topFinishBtn) { topFinishBtn.disabled = false; topFinishBtn.textContent = '✅ 我已登录完成，立即保存'; }
     if (cancelBtn) cancelBtn.style.display = '';
-    toast(`正在调用本机浏览器打开 ${label} 登录页：登录成功后会自动保存并关闭窗口`, 'info', 6000);
+    if (activeTip) activeTip.style.display = isYt ? '' : 'none';
+    if (topText) {
+      topText.textContent = isYt
+        ? '🔑 已打开纯净正版浏览器登录 YouTube：请在弹出的浏览器里登录到 YouTube 首页后，点右侧「✅ 我已登录完成，立即保存」或直接关闭该浏览器窗口'
+        : `🔑 正在本机浏览器中登录 ${label}：登录成功后会自动保存，也可点右侧「✅ 我已登录完成，立即保存」`;
+    }
+    if (topBanner) topBanner.style.display = 'flex';
+    toast(
+      isYt
+        ? '🌐 已打开纯净正版浏览器登录 YouTube（无调试参数防 Google 拦截）：登完进到首页后点「✅ 我已登录完成，立即保存」或直接关掉那个浏览器窗口即可'
+        : `正在调用本机浏览器打开 ${label} 登录页：登录成功后会自动保存并关闭窗口`,
+      'info',
+      8000
+    );
     try {
       const res = await api('video/site-login', { site: siteKey });
       renderSiteCookies(res);
@@ -1375,16 +1396,19 @@
             return true;
           }
         }
-        toast(`✅ ${label} 已登录并自动保存${via}，现在可直接下载`, 'success', 4500);
+        toast(`✅ ${label} 已登录并加密保存${via}，现在可直接下载或播放`, 'success', 4500);
         return true;
       }
-      toast(`未检测到 ${label} 登录完成；请确认在弹出的浏览器窗口里已登录到首页后再试`, 'warning', 7000);
+      toast(`未检测到 ${label} 登录态：请确认在弹出的浏览器里已登录成功并看到 ${label} 首页后再点保存或关窗`, 'warning', 7500);
       return false;
     } catch (err) {
       toast(`${label} 登录失败：${err.message}`, 'error', 6500);
       return false;
     } finally {
+      if (finishBtn) finishBtn.style.display = 'none';
       if (cancelBtn) cancelBtn.style.display = 'none';
+      if (activeTip) activeTip.style.display = 'none';
+      if (topBanner) topBanner.style.display = 'none';
       if (btn) {
         btn.disabled = false;
         if (btn.textContent === '等待登录…') btn.textContent = origText;
